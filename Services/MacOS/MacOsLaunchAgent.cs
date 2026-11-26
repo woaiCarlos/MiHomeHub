@@ -160,10 +160,24 @@ internal static class MacOsLaunchAgent
         return ms.ToArray();
     }
 
-    /// <summary>让 launchd 现在就加载这个 agent（失败也不影响下次登录自启）。</summary>
+    /// <summary>
+    /// 让 launchd 现在就加载这个 agent（失败也不影响下次登录自启）。
+    /// <para>
+    /// 注意：<c>launchctl bootstrap</c> 在同 Label 的 job 已加载时会直接失败
+    /// （"service already loaded"），而且失败后 launchd 里留着的还是**旧 job**——
+    /// 旧的可执行路径会让自启启动到旧版本上（实测踩过）。
+    /// 所以这里先把旧 job 摘掉再 bootstrap。
+    /// </para>
+    /// </summary>
     private static void LoadAgent(string plistPath)
     {
-        RunLaunchctl($"bootstrap gui/{CurrentUserId()} \"{plistPath}\"");
+        if (!File.Exists(plistPath)) return;
+        UnloadAgent();
+        var output = RunLaunchctl($"bootstrap gui/{CurrentUserId()} \"{plistPath}\"");
+        if (!string.IsNullOrEmpty(output))
+        {
+            DesktopLog.Write($"[launchagent] bootstrap 失败: {output}");
+        }
     }
 
     /// <summary>把 agent 从 launchd 里摘掉（关掉开机自启时用）。</summary>
@@ -172,7 +186,8 @@ internal static class MacOsLaunchAgent
         RunLaunchctl($"bootout gui/{CurrentUserId()}/{Label}");
     }
 
-    private static void RunLaunchctl(string arguments)
+    /// <summary>跑 launchctl，返回它的输出（stdout+stderr 合并）；失败返回空串。</summary>
+    private static string RunLaunchctl(string arguments)
     {
         try
         {
@@ -184,12 +199,17 @@ internal static class MacOsLaunchAgent
                 CreateNoWindow = true,
             };
             using var proc = Process.Start(psi);
-            proc?.WaitForExit(3000);
+            if (proc is null) return "";
+            var stdout = proc.StandardOutput.ReadToEnd();
+            var stderr = proc.StandardError.ReadToEnd();
+            proc.WaitForExit(3000);
+            return (stdout + stderr).Trim();
         }
         catch
         {
             // launchctl 不可用时不影响主流程：plist 已经在 LaunchAgents 目录里，
             // 下次登录系统自己会加载
+            return "";
         }
     }
 

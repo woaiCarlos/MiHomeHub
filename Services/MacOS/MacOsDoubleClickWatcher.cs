@@ -47,8 +47,20 @@ internal sealed class MacOsDoubleClickWatcher : IDisposable
     /// <summary>两次触发之间最小间隔（毫秒）：按住不动连点时别把卡片闪成抽搐。</summary>
     private const long FireDebounceMs = 350;
 
-    /// <summary>kCGDesktopIconWindowLevel：桌面图标所在层（比 kCGDesktopWindowLevel 高一层）。</summary>
-    private const double DesktopIconWindowLevel = -2147483622;
+    /// <summary>kCGDesktopWindowLevel：壁纸层（桌面背景窗所在层）。</summary>
+    private const double DesktopWindowLevel = -2147483623;
+
+    /// <summary>kCGDesktopIconWindowLevel：桌面图标所在层（比壁纸层高一层）。</summary>
+    private const double DesktopIconWindowLevel = -2147483603;
+
+    /// <summary>kCGNormalWindowLevel：普通应用窗口层。</summary>
+    private const double NormalWindowLevel = 0;
+
+    /// <summary>kCGFloatingWindowLevel：悬浮窗层。</summary>
+    private const double FloatingWindowLevel = 3;
+
+    /// <summary>kCGDockWindowLevel：Dock 层（整屏透明窗，按名字跳过）。</summary>
+    private const double DockWindowLevel = 20;
 
     private const uint kCGHIDEventTap = 0;
     private const uint kCGHeadInsertEventTap = 0;
@@ -298,7 +310,18 @@ internal sealed class MacOsDoubleClickWatcher : IDisposable
 
     // ================= 落点判定 =================
 
-    /// <summary>落点是不是「桌面空白处」。</summary>
+    /// <summary>
+    /// 落点是不是「桌面空白处」。
+    /// <para>
+    /// 判定只看窗口层级，不看窗口名：中文系统里 Finder 的窗口名是「访达」，
+    /// 按名字匹配必然失效，所以这里改成
+    /// 「这一层有没有铺满显示器的桌面窗」+「有没有应用窗口盖在上面」。
+    /// </para>
+    /// <para>
+    /// Dock 的窗口是整屏大的透明窗（层级 20），会永远第一个命中，
+    /// 所以按窗口名「Dock」跳过它；其余系统 UI（菜单栏、通知中心）直接判定为「不是桌面」。
+    /// </para>
+    /// </summary>
     private static bool IsDesktopBlank(in CGPoint pt)
     {
         // 自己的卡片：卡片停在 kCGDesktopWindowLevel，在 Finder 桌面窗之下，
@@ -310,20 +333,42 @@ internal sealed class MacOsDoubleClickWatcher : IDisposable
 
         try
         {
+            var myPid = (long)Environment.ProcessId;
             var count = CFArrayGetCount(list);
+            var desktopFound = false;
+
             for (nint i = 0; i < count; i++)
             {
                 var info = CFArrayGetValueAtIndex(list, i);
                 if (info == nint.Zero) continue;
+                if (GetOwnerPid(info) == myPid) continue;
 
                 var bounds = GetWindowBounds(info);
                 if (!bounds.Contains(pt.X, pt.Y)) continue;
 
-                // 第一个盖住落点的窗口就是用户真正点到的东西
-                return IsDesktopWindow(info, bounds, pt);
+                var layer = GetWindowLayer(info);
+
+                // 普通窗口 / 悬浮窗口：一定盖在桌面之上，点到它就不是桌面
+                if (layer == NormalWindowLevel || layer == FloatingWindowLevel) return false;
+
+                // 系统 UI：菜单栏、通知中心等。Dock 是整屏透明窗，按名字跳过。
+                if (layer >= DockWindowLevel)
+                {
+                    if (string.Equals(GetOwnerName(info), "Dock", StringComparison.Ordinal)) continue;
+                    return false;
+                }
+
+                // 桌面层：壁纸层 / 桌面图标层。两个都认，并且要铺满所在显示器。
+                if (layer == DesktopWindowLevel || layer == DesktopIconWindowLevel)
+                {
+                    if (CoversWholeDisplay(bounds, pt)) desktopFound = true;
+                }
             }
 
-            return false;
+            if (!desktopFound) return false;
+
+            // 桌面上有图标时，落点可能压在图标上：用辅助功能 API 认一下，避免误触发。
+            return !IsOnDesktopIcon(pt);
         }
         catch (Exception ex)
         {
@@ -336,17 +381,41 @@ internal sealed class MacOsDoubleClickWatcher : IDisposable
         }
     }
 
-    /// <summary>点到的窗口是不是 Finder 的桌面窗口（铺满整块屏）。</summary>
-    private static bool IsDesktopWindow(nint info, in WindowRect bounds, in CGPoint pt)
+    /// <summary>
+    /// 落点是不是桌面上的图标。
+    /// 桌面图标和桌面空白在窗口列表里是同一张窗（图标画在它上面），
+    /// 只有辅助功能树能区分：图标的 AXRole 是 AXIcon。
+    /// 没授权辅助功能或查询失败时返回 false（按空白处理）。
+    /// </summary>
+    private static bool IsOnDesktopIcon(in CGPoint pt)
     {
-        var owner = GetOwnerName(info);
-        if (!string.Equals(owner, "Finder", StringComparison.Ordinal)) return false;
-
-        // 桌面窗可能落在普通层(0)，也可能落在桌面图标层(-2147483622)：两个都认
-        var layer = GetWindowLayer(info);
-        if (layer != 0 && layer != DesktopIconWindowLevel) return false;
-
-        return CoversWholeDisplay(bounds, pt);
+        try
+        {
+            var status = AXUIElementCopyElementAtPosition(IntPtr.Zero, (float)pt.X, (float)pt.Y, out var element);
+            if (status != 0 || element == IntPtr.Zero) return false;
+            try
+            {
+                if (AXUIElementCopyAttributeValue(element, CfKeys.AxRole, out var roleRef) != 0 || roleRef == IntPtr.Zero)
+                    return false;
+                try
+                {
+                    var role = CFStringToManagedString(roleRef);
+                    return string.Equals(role, "AXIcon", StringComparison.Ordinal);
+                }
+                finally
+                {
+                    CFRelease(roleRef);
+                }
+            }
+            finally
+            {
+                CFRelease(element);
+            }
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     /// <summary>窗口是否铺满落点所在的那块显示器（桌面窗的特征）。</summary>
@@ -480,6 +549,9 @@ internal sealed class MacOsDoubleClickWatcher : IDisposable
         public static readonly nint Y = CFStringCreateWithCString(nint.Zero, "Y", Utf8Encoding);
         public static readonly nint Width = CFStringCreateWithCString(nint.Zero, "Width", Utf8Encoding);
         public static readonly nint Height = CFStringCreateWithCString(nint.Zero, "Height", Utf8Encoding);
+
+        /// <summary>辅助功能属性名：AXRole（元素角色，图标是 AXIcon）。</summary>
+        public static readonly nint AxRole = CFStringCreateWithCString(nint.Zero, "AXRole", Utf8Encoding);
     }
 
     private static nint KeyOwnerName => CfKeys.OwnerName;
@@ -538,6 +610,23 @@ internal sealed class MacOsDoubleClickWatcher : IDisposable
 
     [DllImport(LibSystem)]
     private static extern nint dlsym(nint handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string symbol);
+
+    /// <summary>取屏幕坐标处的辅助功能元素（IntPtr.Zero = 系统级）。</summary>
+    [DllImport(ApplicationServices)]
+    private static extern int AXUIElementCopyElementAtPosition(nint systemWide, float x, float y, out nint element);
+
+    /// <summary>读辅助功能元素的属性（属性名是 CFString）。</summary>
+    [DllImport(ApplicationServices)]
+    private static extern int AXUIElementCopyAttributeValue(nint element, nint attributeName, out nint value);
+
+    /// <summary>CFString 转托管字符串。</summary>
+    private static string CFStringToManagedString(nint value)
+    {
+        if (value == nint.Zero) return "";
+        var buffer = new byte[256];
+        if (CFStringGetCString(value, buffer, buffer.Length, Utf8Encoding) == 0) return "";
+        return Encoding.UTF8.GetString(buffer).TrimEnd('\0');
+    }
 
     /// <summary>RTLD_DEFAULT：Darwin 上等于 (void*)-2，表示「在默认命名空间里找符号」。</summary>
     private static readonly nint RTLD_DEFAULT = new nint(-2);
