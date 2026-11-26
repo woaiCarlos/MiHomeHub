@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -61,8 +64,11 @@ internal static class MacOsLaunchAgent
             // 先写临时文件再替换：写到一半断电也不会留下半截 plist
             //（launchd 读到坏 plist 会直接忽略它，开机启动就静默失效了）
             var tmp = path + ".tmp";
-            File.WriteAllText(tmp, xml);
+            File.WriteAllBytes(tmp, xml);
             File.Move(tmp, path, overwrite: true);
+            // 主动让 launchd 加载：plist 放好之后系统会自己发现，
+            // 但那要等目录监听生效；显式 bootstrap 一次，登录自启立刻可用。
+            LoadAgent(path);
             return true;
         }
         catch
@@ -84,7 +90,13 @@ internal static class MacOsLaunchAgent
             Delete();
             return;
         }
-        if (IsEnabled(executablePath)) return;
+        if (IsEnabled(executablePath))
+        {
+            // plist 本身没问题，但 launchd 里可能还没加载（系统重启前写的、或被 bootout 过）：
+            // 补一次加载，保证「下次登录自动启动」真的挂着
+            LoadAgent(PlistPath());
+            return;
+        }
         Apply(executablePath, true);
     }
 
@@ -93,6 +105,8 @@ internal static class MacOsLaunchAgent
         try
         {
             var path = PlistPath();
+            // 先从 launchd 里摘掉：光删文件的话，已经加载的 agent 还会留着
+            UnloadAgent();
             if (!File.Exists(path)) return true; // 本来就没有也算成功
             File.Delete(path);
             return true;
@@ -107,8 +121,13 @@ internal static class MacOsLaunchAgent
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         "Library", "LaunchAgents", FileName);
 
-    /// <summary>生成 LaunchAgent 的 plist 内容。</summary>
-    private static string BuildPlist(string executablePath)
+    /// <summary>生成 LaunchAgent 的 plist 内容（UTF-8 字节）。</summary>
+    /// <remarks>
+    /// 必须用显式 UTF-8 的 XmlWriter 落盘：XDocument.ToString() 走的是 StringWriter，
+    /// 它会把 XML 头里的 encoding 改写成 utf-16，而文件字节仍是 UTF-8，
+    /// plutil 与 launchd 会直接拒绝解析（开机自启静默失效）。
+    /// </remarks>
+    private static byte[] BuildPlist(string executablePath)
     {
         var doc = new XDocument(
             new XDeclaration("1.0", "UTF-8", null),
@@ -126,10 +145,58 @@ internal static class MacOsLaunchAgent
                     new XElement("key", "KeepAlive"), new XElement("false"),
                     new XElement("key", "ProcessType"), new XElement("string", "Interactive"))));
 
-        using var writer = new StringWriter();
-        doc.Save(writer);
-        return writer.ToString();
+        var settings = new XmlWriterSettings
+        {
+            // 不带 BOM 的纯 UTF-8：plist 规范也是这么要求的
+            Encoding = new UTF8Encoding(false),
+            Indent = true,
+            NewLineChars = "\n",
+        };
+        using var ms = new MemoryStream();
+        using (var writer = XmlWriter.Create(ms, settings))
+        {
+            doc.Save(writer);
+        }
+        return ms.ToArray();
     }
+
+    /// <summary>让 launchd 现在就加载这个 agent（失败也不影响下次登录自启）。</summary>
+    private static void LoadAgent(string plistPath)
+    {
+        RunLaunchctl($"bootstrap gui/{CurrentUserId()} \"{plistPath}\"");
+    }
+
+    /// <summary>把 agent 从 launchd 里摘掉（关掉开机自启时用）。</summary>
+    private static void UnloadAgent()
+    {
+        RunLaunchctl($"bootout gui/{CurrentUserId()}/{Label}");
+    }
+
+    private static void RunLaunchctl(string arguments)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("/bin/launchctl", arguments)
+            {
+                UseShellExecute = false,
+                RedirectStandardError = true,
+                RedirectStandardOutput = true,
+                CreateNoWindow = true,
+            };
+            using var proc = Process.Start(psi);
+            proc?.WaitForExit(3000);
+        }
+        catch
+        {
+            // launchctl 不可用时不影响主流程：plist 已经在 LaunchAgents 目录里，
+            // 下次登录系统自己会加载
+        }
+    }
+
+    [DllImport("/usr/lib/libSystem.dylib")]
+    private static extern int geteuid();
+
+    private static int CurrentUserId() => geteuid();
 
     /// <summary>从 plist 里读回 ProgramArguments[0]（读不到返回 null）。</summary>
     private static string? ReadProgramArgument(string path)
