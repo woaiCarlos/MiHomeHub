@@ -254,7 +254,8 @@ macOS 版与 Windows 版**同一套代码**（Avalonia 11.3.9 + .NET 10），不
 
 ### 安装
 
-1. 到 [Releases](https://github.com/Feiyudevs/MiHomeHub/releases/latest) 下载对应架构的包：
+1. 到 [Releases](https://github.com/woaiCarlos/MiHomeHub/releases/latest) 下载对应架构的包（macOS 版发布在
+   本仓库的 fork，上游仓库还没有 macOS 流水线）：
    - Apple Silicon：`MiHomeHub-Setup-<版本>-osx-arm64.dmg`
    - Intel：`MiHomeHub-Setup-<版本>-osx-x64.dmg`
    - 不确定架构：左上角 → 关于本机 → 「芯片」写的是 Apple M 系列还是 Intel。
@@ -270,8 +271,9 @@ xattr -dr com.apple.quarantine /Applications/MiHomeHub.app
 需要 macOS 14 或更高，外加 .NET 10 SDK（版本由 `global.json` 固定为 `10.0.301`）。
 
 ```bash
-git clone https://github.com/Feiyudevs/MiHomeHub.git
+git clone https://github.com/woaiCarlos/MiHomeHub.git
 cd MiHomeHub
+git checkout comet/macos-avalonia-port   # macOS 移植分支
 bash build/macos/package-macos.sh --rid osx-arm64    # Apple Silicon
 bash build/macos/package-macos.sh --rid osx-x64       # Intel
 ```
@@ -368,5 +370,6 @@ macOS 上这两个功能靠 `CGEventTap` 监听系统输入，必须授权辅助
 
 macOS 版是同一个 GPL-3.0-only 项目的移植，**继承 GPL-3.0-only**，不附加任何额外限制：
 分发 macOS 版可执行文件时，同样按 GPL-3.0 第 6 节提供对应版本的完整源代码
-（仓库 <https://github.com/Feiyudevs/MiHomeHub>，以 Git 标签固定对应版本，标签上的源码即该二进制的构建来源），
+（仓库 <https://github.com/woaiCarlos/MiHomeHub>，macOS 移植分支 `comet/macos-avalonia-port`，
+以 Git 标签固定对应版本，如首个 macOS 发布 `v1.0.3-macos.1`；标签上的源码即该二进制的构建来源），
 并随包附带 `LICENSE`、`NOTICE`、`THIRD-PARTY-NOTICES.md`。
