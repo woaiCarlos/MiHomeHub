@@ -77,6 +77,9 @@
   <ItemGroup>
     <Compile Remove="obj\**" />
     <Compile Remove="bin\**" />
+    <!-- macOS 打包脚本把 publish 当作独立中间目录（publish/obj-macos-<rid>/），
+         里面同样有 SDK 生成的 AssemblyInfo.cs，必须一起排除，否则重复编入报 CS0579。 -->
+    <Compile Remove="publish\**" />
     <!-- installer\MiHomeHub.Setup 是独立小工程（自带 Main），其源码与 obj/bin 不能混进主程序编译 -->
     <Compile Remove="installer\**\*.cs" />
     <Compile Remove="installer\**\obj\**" />

@@ -337,6 +337,12 @@ bash build/macos/package-macos.sh \
   macOS 版的发布仓库是 <https://github.com/woaiCarlos/MiHomeHub>（上游仓库还没有 macOS 流水线），
   可用环境变量 `MIHOMEHUB_UPDATE_REPO` 指向别的仓库。
   未公证的包更新后同样要重新放行一次（Gatekeeper 每次都问）。
+  首个 macOS 发布是 tag `v1.0.3-macos.1`：
+  <https://github.com/woaiCarlos/MiHomeHub/releases/tag/v1.0.3-macos.1>
+  （清单地址 `releases/latest/download/update-macos-<rid>.json`）。
+- **打包脚本**：同一个工作树里先跑过 `dotnet build -r <rid>` 再跑打包脚本也不会互相干扰——
+  脚本把 publish 的中间目录放在 `publish/obj-macos-<rid>/`（并从 `Compile` 里排除），
+  避开 MSBuild 增量缓存导致 deps.json 不再生成、publish 报 MSB3030 的坑。
 - **公证**：没有付费 Apple Developer ID 时默认不公证，也不做 stapling。
 
 ### 辅助功能权限（全局快捷键 / 双击桌面）

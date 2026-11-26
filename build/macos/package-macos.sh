@@ -104,6 +104,13 @@ fi
 
 OUT_DIR="${OUTPUT_DIR:-$ROOT_DIR/publish/release/$VERSION}"
 PUBLISH_DIR="$ROOT_DIR/publish/macos-$RID"
+# 发布用独立的中间/编译输出目录：
+# 同一个工作树里如果先跑过 `dotnet build -r <rid>`（框架依赖产物），再跑自包含 publish，
+# MSBuild 的增量缓存会让 deps.json / runtimeconfig.json 不被重新生成，
+# publish 阶段直接报 MSB3030「无法复制文件…因为找不到该文件」。
+# 用独立目录彻底避开这份共享状态，也不动用户自己的 build 产物。
+PUBLISH_OBJ_DIR="$ROOT_DIR/publish/obj-macos-$RID/"
+PUBLISH_BIN_DIR="$ROOT_DIR/publish/bin-macos-$RID/"
 STAGE_DIR="$ROOT_DIR/publish/macos-stage/$RID"
 APP_DIR="$STAGE_DIR/$APP_NAME.app"
 DMG_NAME="$APP_NAME-Setup-$VERSION-$RID.dmg"
@@ -126,7 +133,7 @@ if [[ "$SKIP_PUBLISH" -eq 1 ]]; then
 	[[ -d "$PUBLISH_DIR" ]] || fail "--skip-publish 但找不到 publish 产物：$PUBLISH_DIR"
 else
 	info "dotnet publish（-r $RID -c ${CONFIGURATION}）"
-	rm -rf "$PUBLISH_DIR"
+	rm -rf "$PUBLISH_DIR" "$PUBLISH_OBJ_DIR" "$PUBLISH_BIN_DIR"
 	mkdir -p "$PUBLISH_DIR"
 	dotnet publish "$ROOT_DIR/MiHomeHub.csproj" \
 		--configuration "$CONFIGURATION" \
@@ -134,6 +141,8 @@ else
 		--self-contained true \
 		--output "$PUBLISH_DIR" \
 		--nologo \
+		-p:BaseIntermediateOutputPath="$PUBLISH_OBJ_DIR" \
+		-p:BaseOutputPath="$PUBLISH_BIN_DIR" \
 		-p:ApplicationIcon= \
 		-p:Version="$VERSION" \
 		-p:AssemblyVersion="$ASM_VERSION" \
