@@ -68,21 +68,23 @@ internal static class MacOsDisplay
                         continue;
                     }
 
-                    // 缩放 = 物理像素宽 / 逻辑点宽：Retina 上是 2.0，非 Retina 是 1.0。
-                    // 取宽度方向的值（宽高不一致时分别算更准，但 MonitorLayout 的缩放必须是一个数），
-                    // 这样同一块屏的缩放不会因为取宽还是取高而抖。
-                    var pixelsWide = (double)CGDisplayPixelsWide(display);
-                    var pixelsHigh = (double)CGDisplayPixelsHigh(display);
-                    var scale = pixelsWide / bounds.Width;
-                    if (scale <= 0) scale = 1;
+                    // 坐标单位：macOS 上一律用「逻辑点」，不是物理像素。
+                    // Avalonia 的 macOS 后端（Screen.Bounds / WorkingArea / Window.Position）
+                    // 全都是逻辑点，Screen.Scaling 恒为 1；MonitorLayout 的落位算式要跟它对齐，
+                    // 否则 Retina 屏上卡片会差一个缩放倍数（实测：Position 设 1400 → 窗口落在 1400 点）。
+                    // Windows 侧是物理像素，两边单位不同但各自内部自洽。
+                    var rect = new PixelRect(
+                        (int)Math.Round(bounds.X),
+                        (int)Math.Round(bounds.Y),
+                        Math.Max(1, (int)Math.Round(bounds.Width)),
+                        Math.Max(1, (int)Math.Round(bounds.Height)));
 
-                    var rect = ToPixelRect(bounds, scale, pixelsHigh);
                     list.Add(new MonitorInfo(
                         DeviceNameOf(display, i),
                         rect,
                         rect, // 工作区：macOS 没有任务栏那套工作区概念，整个显示区域就是工作区（近似）
                         CGDisplayIsMain(display),
-                        scale));
+                        1)); // 缩放：1 点 = 1 DIP，与 Avalonia 的 Screen.Scaling 一致
                 }
                 catch (Exception ex)
                 {
@@ -104,17 +106,6 @@ internal static class MacOsDisplay
         }
         return list;
     }
-
-    /// <summary>
-    /// CGDisplayBounds 给的是逻辑点，Windows 侧 GetMonitorInfo 给的是物理像素；
-    /// MonitorLayout 与 Avalonia 的窗口坐标（Position 是物理像素）都按物理像素算，
-    /// 所以这里统一乘上缩放换算成物理像素。
-    /// </summary>
-    private static PixelRect ToPixelRect(CGRect r, double scale, double pixelsHigh)
-        => new((int)Math.Round(r.X * scale),
-               (int)Math.Round(r.Y * scale),
-               Math.Max(1, (int)Math.Round(r.Width * scale)),
-               Math.Max(1, pixelsHigh > 0 ? (int)Math.Round(pixelsHigh) : (int)Math.Round(r.Height * scale)));
 
     /// <summary>
     /// 显示器标识：用公开的单位号/厂商/型号/序列号拼一个稳定串（同一块屏插拔前后不变）。
@@ -164,12 +155,6 @@ internal static class MacOsDisplay
     [DllImport("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")]
     [return: MarshalAs(UnmanagedType.U1)]
     private static extern bool CGDisplayIsMain(uint display);
-
-    [DllImport("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")]
-    private static extern nuint CGDisplayPixelsWide(uint display);
-
-    [DllImport("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")]
-    private static extern nuint CGDisplayPixelsHigh(uint display);
 
     [DllImport("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")]
     private static extern uint CGDisplayUnitNumber(uint display);

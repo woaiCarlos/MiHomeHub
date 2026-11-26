@@ -303,7 +303,10 @@ public partial class MainWindow : CustomWindow
             Position = _normalPosition;
             Width = _normalSize.Width;
             Height = _normalSize.Height;
-            var scale = Screens.ScreenFromPoint(_normalPosition)?.Scaling ?? RenderScaling;
+            // macOS 的落位单位是逻辑点（Screen.Scaling 恒为 1），拿不到屏时也不能退回
+            // 窗口的 RenderScaling（Retina 上是 2），否则尺寸会被放大一倍。
+            var scale = Screens.ScreenFromPoint(_normalPosition)?.Scaling
+                        ?? (OperatingSystem.IsMacOS() ? 1 : RenderScaling);
             if (scale <= 0) scale = 1;
             SetSurfaceBounds(new PixelRect(_normalPosition, new PixelSize(
                 (int)Math.Round(_normalSize.Width * scale),

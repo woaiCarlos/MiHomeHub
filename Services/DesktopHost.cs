@@ -202,6 +202,10 @@ public static class DesktopHost
     /// <summary>分区所在屏幕的缩放；没开窗时按主屏缩放近似。</summary>
     private static double GroupScale(string id)
     {
+        // macOS 的落位坐标单位是逻辑点（Avalonia 的 Screen.Scaling 恒为 1，Window.Position 也是点），
+        // 1 DIP 就等于 1 点；这里的缩放只用来把 DIP 尺寸换算成落位坐标，
+        // 不能拿窗口的 RenderScaling（Retina 上是 2），否则间距和卡片尺寸会整体放大一倍。
+        if (OperatingSystem.IsMacOS()) return 1;
         if (Windows.TryGetValue(id, out var win) && win.RenderScaling > 0) return win.RenderScaling;
         return MonitorLayout.Fallback()?.Scaling ?? 1;
     }
