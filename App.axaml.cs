@@ -16,11 +16,9 @@ using MiHomeHub.Services.Setup;
 using MiHomeHub.ViewModels;
 using MiHomeHub.Views;
 using System.Diagnostics;
-using System.Runtime.Versioning;
 
 namespace MiHomeHub;
 
-[SupportedOSPlatform("windows")]
 public partial class App : Application
 {
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
@@ -124,6 +122,12 @@ public partial class App : Application
     private TrayIconHost? _trayIcon;
     private TrayMenuWindow? _trayMenu;
 
+    /// <summary>
+    /// 托盘图标没建起来（macOS 上状态栏图标创建失败）。这时「关闭时收进托盘」会把应用
+    /// 藏起来且无处找回，所以关窗按钮改成直接退出。
+    /// </summary>
+    internal static bool TrayUnavailable { get; private set; }
+
     /// <summary>界面空闲后安装两个低层输入钩子，并把真实的安装结果同步给「快捷键」页。</summary>
     private static void InstallInputHooks(MainWindow window)
     {
@@ -145,16 +149,33 @@ public partial class App : Application
         void Start(object? sender, EventArgs e)
         {
             main.Opened -= Start;
-            _trayIcon = new TrayIconHost(main, "米家 · 控制中心");
-            _trayIcon.LeftClicked += () => ShowMainWindow(main);
-            _trayIcon.RightClicked += () => OpenTrayMenu(main);
-            // 点「发现新版本」气泡：把主窗口叫出来，用户自己去「设置 → 关于」安装
-            _trayIcon.BalloonClicked += () => ShowMainWindow(main);
+            _trayIcon = TrayIconHost.Create(main, "米家 · 控制中心");
+            if (_trayIcon is null)
+            {
+                // 托盘没建起来（macOS 上状态栏图标创建失败）：绝不能把窗口收进托盘，
+                // 否则应用就藏起来再也找不回来了。改成关窗即退出。
+                TrayUnavailable = true;
+                DesktopLog.Write("tray icon unavailable → close button exits the app");
+            }
+            else
+            {
+                _trayIcon.LeftClicked += () => ShowMainWindow(main);
+                _trayIcon.RightClicked += () => OpenTrayMenu(main);
+                // 点「发现新版本」气泡：把主窗口叫出来，用户自己去「设置 → 关于」安装
+                _trayIcon.BalloonClicked += () => ShowMainWindow(main);
+
+                // macOS：状态栏图标点开的是原生菜单，交互全走这些命令
+                _trayIcon.ShowMainRequested += () => ShowMainWindow(main);
+                _trayIcon.ToggleDesktopWidgetsRequested += Services.DesktopHost.ToggleFromTray;
+                _trayIcon.ToggleThemeRequested += () => ToggleTheme(main);
+                _trayIcon.RestartRequested += () => RestartApplication(main);
+                _trayIcon.ExitRequested += main.ExitApplication;
+            }
 
             // 启动自动检查发现新版本时走托盘气泡，不抢焦点（强制更新另有模态框）
             if (main.DataContext is MainViewModel vm)
             {
-                vm.NotifyUser = (title, text) => _trayIcon.Notify(title, text);
+                vm.NotifyUser = (title, text) => _trayIcon?.Notify(title, text);
                 // 托盘图标刚建好，这时才弹得出来：补提示上次检查缓存的「有新版本」
                 vm.NotifyCachedUpdate();
             }

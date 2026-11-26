@@ -395,11 +395,14 @@ public static class DesktopHost
     {
         foreach (var win in Windows.Values)
         {
-            var h = win.Handle;
-            if (h == nint.Zero) continue;
-            if (DesktopNative.GetWindowRect(h, out var rect)
-                && x >= rect.Left && x < rect.Right
-                && y >= rect.Top && y < rect.Bottom)
+            // 用 Avalonia 自己的几何算，不走 Win32：macOS 上没有 HWND，GetWindowRect 不可用。
+            var scale = win.RenderScaling <= 0 ? 1 : win.RenderScaling;
+            var origin = win.Position;
+            var width = (int)Math.Round(win.Bounds.Width * scale);
+            var height = (int)Math.Round(win.Bounds.Height * scale);
+            if (width <= 0 || height <= 0) continue;
+            if (x >= origin.X && x < origin.X + width
+                && y >= origin.Y && y < origin.Y + height)
                 return true;
         }
         return false;

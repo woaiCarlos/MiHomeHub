@@ -1275,7 +1275,7 @@
             <Setter Property="Padding" Value="0"/>
             <Setter Property="IsReadOnly" Value="True"/>
             <Setter Property="Foreground" Value="{DynamicResource Text3Brush}"/>
-            <Setter Property="FontFamily" Value="Consolas"/>
+            <Setter Property="FontFamily" Value="Consolas, Menlo, Monaco, Courier New"/>
             <Setter Property="FontSize" Value="12"/>
             <Setter Property="TextWrapping" Value="Wrap"/>
             <!-- 只读日志区不摆出「可输入」的样子：没有闪烁光标，鼠标也不变 I 形 -->

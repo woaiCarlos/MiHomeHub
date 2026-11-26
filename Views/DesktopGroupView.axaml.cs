@@ -398,9 +398,26 @@ public partial class DesktopGroupView : UserControl
     /// <summary>指针是否落在本分区窗口矩形内（物理像素）。</summary>
     private bool IsCursorInsideZone()
     {
+        // 光标位置跨平台：Windows 走 GetCursorPos，macOS 走 CGEvent（CursorPosition 已封装）
+        if (!CursorPosition.TryGet(out var pt)) return false;
+
+        // macOS：没有 GetWindowRect —— 用宿主窗口的屏幕位置 + 客户区尺寸自己拼出矩形。
+        // Position 与 ClientSize*RenderScaling 都是物理像素，和光标坐标同一套坐标系。
+        if (OperatingSystem.IsMacOS())
+        {
+            // Position 是 Window 的属性（TopLevel 上没有），这里直接取宿主分区窗
+            if (TopLevel.GetTopLevel(this) is not Window win) return false;
+
+            var scale = win.RenderScaling <= 0 ? 1 : win.RenderScaling;
+            var size = win.ClientSize * scale;
+            var left = win.Position.X;
+            var upper = win.Position.Y;
+            return pt.X >= left && pt.X < left + (int)Math.Round(size.Width)
+                   && pt.Y >= upper && pt.Y < upper + (int)Math.Round(size.Height);
+        }
+
         var h = Host?.Handle ?? nint.Zero;
         if (h == nint.Zero) return false;
-        if (!DesktopNative.GetCursorPos(out var pt)) return false;
         if (!DesktopNative.GetWindowRect(h, out var rect)) return false;
         return pt.X >= rect.Left && pt.X < rect.Right
                && pt.Y >= rect.Top && pt.Y < rect.Bottom;
@@ -521,7 +538,8 @@ public partial class DesktopGroupView : UserControl
     private void ScheduleToggle()
     {
         CancelPendingClick();
-        var ms = DesktopNative.GetDoubleClickTime();
+        // macOS 没有 GetDoubleClickTime（系统双击间隔不可读），用 macOS 约定的 500ms
+        var ms = OperatingSystem.IsMacOS() ? 500 : DesktopNative.GetDoubleClickTime();
         if (ms == 0) ms = 500;
         var target = DataContext as DesktopZoneVm;
         _clickTimer = DispatcherTimer.RunOnce(() =>

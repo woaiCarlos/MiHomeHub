@@ -237,3 +237,116 @@ GNU General Public License v3（`GPL-3.0-only`）。许可证全文见 [LICENSE]
 <div align="center">
 <sub>本项目与小米科技无隶属关系，米家、小米为小米科技有限责任公司商标。</sub>
 </div>
+
+---
+
+## macOS 版本
+
+macOS 版与 Windows 版**同一套代码**（Avalonia 11.3.9 + .NET 10），不是另写的一套界面。
+
+| 项目 | macOS |
+| --- | --- |
+| 最低系统 | macOS 14.0 |
+| 架构 | Apple Silicon（arm64）、Intel（x64）各一份 |
+| 运行时 | .NET 10 自包含，不需要另装运行时 |
+| 分发形式 | `.dmg` 磁盘映像（对应 Windows 的安装包） |
+| 签名 | 默认 ad-hoc 临时签名；**未公证**（没有付费 Apple Developer ID） |
+
+### 安装
+
+1. 到 [Releases](https://github.com/Feiyudevs/MiHomeHub/releases/latest) 下载对应架构的包：
+   - Apple Silicon：`MiHomeHub-Setup-<版本>-osx-arm64.dmg`
+   - Intel：`MiHomeHub-Setup-<版本>-osx-x64.dmg`
+   - 不确定架构：左上角 → 关于本机 → 「芯片」写的是 Apple M 系列还是 Intel。
+2. 双击 `.dmg`，把 `MiHomeHub.app` 拖进「应用程序」。
+3. 首次启动会被拦一下（没有公证）：右键点 `MiHomeHub.app` → **打开** → 再点「打开」；或在终端执行：
+
+```bash
+xattr -dr com.apple.quarantine /Applications/MiHomeHub.app
+```
+
+### 从源码构建
+
+需要 macOS 14 或更高，外加 .NET 10 SDK（版本由 `global.json` 固定为 `10.0.301`）。
+
+```bash
+git clone https://github.com/Feiyudevs/MiHomeHub.git
+cd MiHomeHub
+bash build/macos/package-macos.sh --rid osx-arm64    # Apple Silicon
+bash build/macos/package-macos.sh --rid osx-x64       # Intel
+```
+
+产物在 `publish/release/<版本>/`：`MiHomeHub.app`、`MiHomeHub-Setup-<版本>-<rid>.dmg`、
+`update-macos-<rid>.json`（更新清单）、`SHA256SUMS-macos-<rid>.txt`（校验和）。
+脚本说明见 [build/macos/README.md](build/macos/README.md)。
+
+有付费 Apple Developer ID 时可以签名并公证：
+
+```bash
+xcrun notarytool store-credentials mihomehub-notary     # 存一次钥匙串配置
+bash build/macos/package-macos.sh \
+  --rid osx-arm64 \
+  --sign-identity "Developer ID Application: 你的名字 (TEAMID)" \
+  --notarize --notary-profile mihomehub-notary
+```
+
+公证默认关闭：没有开发者账号时用不着，也省掉 Apple 上传与审核的等待。
+
+### 设置与登录凭证在哪
+
+| 内容 | 位置 |
+| --- | --- |
+| 后台地址 / app_id | `MiHomeHub.app/Contents/Resources/MiHomeHub.settings.json`（真实文件；`Contents/MacOS/` 里是同名软链接，应用启动时读到的就是它）；本机私有覆盖写同目录的 `MiHomeHub.settings.local.json` |
+| 临时覆盖（推荐） | 环境变量 `MIHOMEHUB_API_BASE` / `MIHOMEHUB_APP_ID`，不动包内文件 |
+| 登录凭证、设备缓存、偏好 | `~/Library/Application Support/Feiyu/MiHomeHub/`（`auth.json`、`devices.json` 等） |
+
+两个坑：
+
+- **改包内的文件会破坏签名**（`codesign` 校验不过）。要换后台地址优先用环境变量；真要改文件，改完必须重新签名。
+- **`auth.json` 在 macOS 上默认走钥匙串**（`Services/MacOS/MacOsKeychain.cs`，服务名 `com.mihomehub.app`）。
+  Windows 版用 DPAPI 加密，macOS 用 Keychain 加密，行为一致。**例外**：钥匙串写入失败
+  （用户拒绝授权、没有登录钥匙串）时会回退成明文 `auth.json`，此时别把
+  `~/Library/Application Support/Feiyu/MiHomeHub/` 分享给别人。
+
+### 与 Windows 版的差异
+
+- **安装方式**：Windows 用 Inno Setup 安装包，macOS 用 `.dmg` 拖进「应用程序」。
+- **开机自启**：Windows 版写注册表 Run 键，macOS 版写 `~/Library/LaunchAgents/com.mihomehub.app.plist`
+  （`Services/MacOS/MacOsLaunchAgent.cs`），在「系统设置 → 通用 → 登录项」里能看到。
+- **桌面分区卡片**：Windows 靠 `SetWindowLongPtr(GWL_HWNDPARENT)` 把窗口挂到桌面层（Progman），
+  macOS 没有这层机制，改用 AppKit 把窗口的 `level` 设为 `kCGDesktopWindowLevel`
+  并设 `NSWindowCollectionBehaviorStationary | CanJoinAllSpaces | IgnoresCycle`
+  （`Services/MacOS/MacOsWindowInterop.cs`），效果一致：卡片贴在壁纸层、不参与窗口切换。
+  代价是需要自己维护层级——Avalonia 在 macOS 后端没有公开的置顶 API，切换「置顶/贴底」时
+  直接改 `NSWindow.level`（不设 Avalonia 的 `Topmost`，否则会被 Avalonia 覆盖回去）。
+- **双击桌面空白处收起/呼出**：Windows 用 `WH_MOUSE_LL` 全局钩子 + 跨进程读 Explorer 的
+  `SysListView32` 判断落点是不是桌面空白；macOS 没有 Explorer 这层结构，改用 `CGEventTap`
+  监听鼠标按下 + `CGWindowListCopyWindowInfo` 判断落点是否在 Finder 的桌面窗口上
+  （`Services/MacOS/MacOsDoubleClickWatcher.cs`）。**需要辅助功能权限**：没授权时这一项失效，
+  卡片本身照常显示；授权方式见下文。
+- **全局快捷键**：Windows 用 `WH_KEYBOARD_LL`；macOS 用 `CGEventTap` 监听键盘
+  （`Services/MacOS/MacOsHotkeyService.cs`），同样需要辅助功能权限。
+- **匿名统计**：`Services/Telemetry/TelemetryService.cs` 在 macOS 上照常发送，只是「是否在前台」
+  的判断从 Win32 前台窗口换成了 `NSWorkspace.frontmostApplication`。
+- **内存整理**：Windows 收缩工作集用 `SetProcessWorkingSetSize`，macOS 换用
+  `malloc_zone_pressure_relief`（`Services/MemoryTrimmer.cs`）。
+- **自动更新**：macOS 侧清单是 `update-macos-<rid>.json`，随 Release 一起发布；未公证的包更新后同样要重新放行一次。
+  macOS 不做「安装目录内自动更新」（`SetupPaths.FindInstalledRoot` 在非 Windows 返回 null）。
+- **公证**：没有付费 Apple Developer ID 时默认不公证，也不做 stapling。
+
+### 辅助功能权限（全局快捷键 / 双击桌面）
+
+macOS 上这两个功能靠 `CGEventTap` 监听系统输入，必须授权辅助功能权限：
+
+1. 首次触发时系统会弹窗询问，选「打开系统设置 → 隐私与安全性 → 辅助功能」；
+2. 把 `MiHomeHub` 打开开关；
+3. **完全退出应用再重新启动**（权限在进程启动时读取）。
+
+没授权不会崩溃，只是这两个功能静默失效，其余功能（托盘、设备控制、桌面卡片、开机自启）照常。
+
+### 许可证
+
+macOS 版是同一个 GPL-3.0-only 项目的移植，**继承 GPL-3.0-only**，不附加任何额外限制：
+分发 macOS 版可执行文件时，同样按 GPL-3.0 第 6 节提供对应版本的完整源代码
+（仓库 <https://github.com/Feiyudevs/MiHomeHub>，以 Git 标签固定对应版本，标签上的源码即该二进制的构建来源），
+并随包附带 `LICENSE`、`NOTICE`、`THIRD-PARTY-NOTICES.md`。

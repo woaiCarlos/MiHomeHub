@@ -1,4 +1,4 @@
-﻿// Copyright (C) 2026 Feiyu
+// Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
 using Avalonia;
@@ -6,21 +6,20 @@ using Avalonia.Media;
 using MiHomeHub.Services;
 using MiHomeHub.Services.Setup;
 using System;
-using System.Runtime.Versioning;
 
 namespace MiHomeHub;
 
-[SupportedOSPlatform("windows")]
 internal sealed class Program
 {
     [STAThread]
     public static void Main(string[] args)
     {
-        // 安装/卸载入口必须早于单实例、托盘与所有探针：--setup / --uninstall 参数由这里接管
-        if (SetupEntry.TryRun(args)) return;
+        // 安装/卸载入口必须早于单实例、托盘与所有探针：--setup / --uninstall 参数由这里接管。
+        // macOS 不做程序内安装（走 .app/.dmg 打包分发），整个 Setup 分支在非 Windows 上跳过。
+        if (OperatingSystem.IsWindows() && SetupEntry.TryRun(args)) return;
 
         // 更新的无界面安装：不启 Avalonia、不建窗口，跑完事务后拉起新版本再结束本进程
-        if (SetupEntry.Active && SetupEntry.Options is { Silent: true } silentOptions)
+        if (OperatingSystem.IsWindows() && SetupEntry.Active && SetupEntry.Options is { Silent: true } silentOptions)
             Environment.Exit(SilentSetup.Run(silentOptions));
 
         // 品牌改名后首次启动：把旧 MiHome 目录的登录态/缓存/偏好搬到 MiHomeHub（仅迁移一次）
@@ -192,9 +191,14 @@ internal sealed class Program
             string.Equals(argument, "--directcomp", StringComparison.OrdinalIgnoreCase));
 
     public static AppBuilder BuildAvaloniaApp()
-        => AppBuilder.Configure<App>()
-            .UsePlatformDetect()
-            .With(new Win32PlatformOptions
+    {
+        var builder = AppBuilder.Configure<App>().UsePlatformDetect();
+
+        // Win32 合成/渲染选项只对 Windows 有意义（AngleEgl + WinUIComposition 依赖 D3D）。
+        // macOS / Linux 走各自的原生后端，套 Win32 选项会直接抛平台不支持异常。
+        if (OperatingSystem.IsWindows())
+        {
+            builder = builder.With(new Win32PlatformOptions
             {
                 RenderingMode = UseGpuRendering
                     ? new[] { Win32RenderingMode.AngleEgl, Win32RenderingMode.Software }
@@ -206,22 +210,38 @@ internal sealed class Program
                         ? new[] { Win32CompositionMode.DirectComposition, Win32CompositionMode.RedirectionSurface }
                         : new[] { Win32CompositionMode.WinUIComposition, Win32CompositionMode.RedirectionSurface })
                     : new[] { Win32CompositionMode.RedirectionSurface }
-            })
-            // 默认字族必须显式指定为系统里「名字能自解析、字形自足」的字体。
-            // 用平台默认（Segoe UI）时，Avalonia 的字型缓存对不上名（请求名 ≠ 实际返回名），
-            // 每排版一次都新建一份 GlyphTypeface + 整张 Name 表且释放不掉：
-            // 实测空列表、无设备、只点下拉/开关的进程里也能堆出 3906 个 GlyphTypeface、
-            // 20 万个字体名表对象（约 17MB 垃圾），滚动/交互越频繁涨得越快。
-            // 这条同时覆盖 PopupRoot / ToolTip 等不继承 Window 字体的独立顶层。
-            .With(new FontManagerOptions
+            });
+        }
+
+        // 默认字族必须显式指定为系统里「名字能自解析、字形自足」的字体。
+        // 用平台默认（Segoe UI）时，Avalonia 的字型缓存对不上名（请求名 ≠ 实际返回名），
+        // 每排版一次都新建一份 GlyphTypeface + 整张 Name 表且释放不掉：
+        // 实测空列表、无设备、只点下拉/开关的进程里也能堆出 3906 个 GlyphTypeface、
+        // 20 万个字体名表对象（约 17MB 垃圾），滚动/交互越频繁涨得越快。
+        // 这条同时覆盖 PopupRoot / ToolTip 等不继承 Window 字体的独立顶层。
+        // 11.3.9 平台缺字匹配会重复创建 GlyphTypeface，HarfBuzz 回调使其无法回收，
+        // 显式回退优先走字体缓存，也覆盖控件自行设置其他字体时的中文缺字。
+        var defaultFamily = DefaultFontFamily();
+        builder = builder.With(new FontManagerOptions
+        {
+            DefaultFamilyName = defaultFamily,
+            FontFallbacks = new[]
             {
-                DefaultFamilyName = "Microsoft YaHei UI",
-                // 11.3.9 平台缺字匹配会重复创建 GlyphTypeface，HarfBuzz 回调使其无法回收。
-                // 显式回退优先走字体缓存，也覆盖控件自行设置其他字体时的中文缺字。
-                FontFallbacks = new[]
-                {
-                    new FontFallback { FontFamily = new FontFamily("Microsoft YaHei UI") }
-                }
-            })
-            .LogToTrace();
+                new FontFallback { FontFamily = new FontFamily(defaultFamily) }
+            }
+        });
+
+        return builder.LogToTrace();
+    }
+
+    /// <summary>
+    /// 各平台的中文默认字族：Windows 用微软雅黑 UI，macOS 用苹方，Linux 用思源黑体。
+    /// 名字必须能被字体系统自解析（否则 Avalonia 会反复重建 GlyphTypeface，见上方注释）。
+    /// </summary>
+    private static string DefaultFontFamily()
+    {
+        if (OperatingSystem.IsWindows()) return "Microsoft YaHei UI";
+        if (OperatingSystem.IsMacOS()) return "PingFang SC";
+        return "Noto Sans CJK SC";
+    }
 }

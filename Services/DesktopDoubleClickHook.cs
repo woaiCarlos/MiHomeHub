@@ -5,6 +5,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Text;
 using Avalonia.Threading;
+using MiHomeHub.Services.MacOS;
 
 namespace MiHomeHub.Services;
 
@@ -22,6 +23,9 @@ internal static class DesktopDoubleClickHook
     private static int _lastDownY;
     private static long _lastFireMs;
 
+    /// <summary>macOS 上的监听句柄（CGEventTap 会话，全局唯一）。</summary>
+    private static MacOsDoubleClickWatcher? _macWatcher;
+
     /// <summary>
     /// 在 UI 线程安装（WH_MOUSE_LL 的回调也投递到这条线程的消息循环）。
     /// **启动早期不要调用**：低层鼠标钩子会让全系统的鼠标事件先等本进程处理，
@@ -29,6 +33,13 @@ internal static class DesktopDoubleClickHook
     /// </summary>
     public static void Install()
     {
+        // macOS 没有 WH_MOUSE_LL 这套全局钩子，换 CGEventTap 自己判双击
+        if (OperatingSystem.IsMacOS())
+        {
+            InstallMacOs();
+            return;
+        }
+
         if (_hook != nint.Zero) return;
         try
         {
@@ -42,6 +53,37 @@ internal static class DesktopDoubleClickHook
         }
 
         DesktopLog.Write($"desktop mouse hook install → {(_hook == nint.Zero ? "failed" : "ok")}");
+    }
+
+    /// <summary>
+    /// macOS 安装：没有 WH_MOUSE_LL 这套全局钩子，改用 CGEventTap 监听左键按下并自己判双击。
+    /// 没辅助功能权限时 TryInstall 返回 false —— 此时「双击桌面切换卡片」静默失效，程序其余部分照常。
+    /// </summary>
+    private static void InstallMacOs()
+    {
+        // 用户把开关关掉了就不装监听，省得白占一个事件 tap
+        if (!AppSettingsStore.DoubleClickDesktopToggles) return;
+        if (_macWatcher is not null) return;
+
+        var installed = MacOsDoubleClickWatcher.TryInstall(OnMacDoubleClick);
+        if (installed)
+        {
+            // 句柄只是占位：CGEventTap 会话是全局唯一的，Dispose 会把整个会话拆掉
+            _macWatcher = new MacOsDoubleClickWatcher();
+            DesktopLog.Write("desktop mac double-click watcher install → ok");
+        }
+        else
+        {
+            DesktopLog.Write("desktop mac double-click watcher install → failed (可能缺辅助功能权限)");
+        }
+    }
+
+    /// <summary>macOS 回调：CGEventTap 在专用线程上触发，这里只判断开关并投递显隐切换。</summary>
+    private static void OnMacDoubleClick()
+    {
+        // 设置可能是在装好之后才被关掉的，所以触发时再判一次
+        if (!AppSettingsStore.DoubleClickDesktopToggles) return;
+        TryFire();
     }
 
     private static nint OnMouse(int nCode, nint wParam, nint lParam)

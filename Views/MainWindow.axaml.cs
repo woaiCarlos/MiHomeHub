@@ -118,7 +118,7 @@ public partial class MainWindow : CustomWindow
             return;
         }
         // 关闭即退出：托盘菜单窗口还挂在 lifetime 上，只关主窗不会结束进程，统一走退出
-        if (!AppSettingsStore.CloseToTray)
+        if (!AppSettingsStore.CloseToTray || MiHomeHub.App.TrayUnavailable)
         {
             e.Cancel = true;
             Dispatcher.UIThread.Post(ExitApplication);

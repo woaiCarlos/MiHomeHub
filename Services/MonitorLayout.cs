@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Avalonia;
+using MiHomeHub.Services.MacOS;
 
 namespace MiHomeHub.Services;
 
@@ -13,8 +14,8 @@ namespace MiHomeHub.Services;
 /// 家屏（保存时所处的屏）在 → 回到原坐标；家屏被关掉 → 按它在家屏里的相对位置等比搬到还在用的屏，
 /// 存着的坐标不动，等这块屏重新插上或下次开机回来时原样落回。
 /// <para>
-/// 走 Win32 枚举而不是 Avalonia 的 Screen：分区窗在 Show 之前、主窗收进托盘之后都要能查屏，
-/// 那两种时序下窗口还没有可用的 Screens 上下文。
+/// 走系统枚举而不是 Avalonia 的 Screen：分区窗在 Show 之前、主窗收进托盘之后都要能查屏，
+/// 那两种时序下窗口还没有可用的 Screens 上下文（Windows 走 Win32 枚举，macOS 走 CoreGraphics）。
 /// </para>
 /// </summary>
 internal static class MonitorLayout
@@ -31,6 +32,9 @@ internal static class MonitorLayout
     /// <summary>当前接在系统上的显示器；枚举不到时返回空表，调用方按「没有屏信息」处理。</summary>
     public static List<MonitorInfo> All()
     {
+        // macOS 走 CoreGraphics 枚举：Win32 的 EnumDisplayMonitors 在 macOS 上根本不存在
+        if (OperatingSystem.IsMacOS()) return MacOsDisplay.All();
+
         var list = new List<MonitorInfo>();
         var gate = GCHandle.Alloc(list);
         try

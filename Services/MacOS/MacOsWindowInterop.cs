@@ -1,0 +1,216 @@
+// Copyright (C) 2026 Feiyu
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System;
+using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using Avalonia.Controls;
+
+namespace MiHomeHub.Services.MacOS;
+
+/// <summary>
+/// macOS 窗口层级 / 行为操作（纯托管 P/Invoke + objc runtime；不引新 NuGet、不写原生代码）。
+///
+/// <para>
+/// Windows 那套「贴桌面」是靠 Progman + WS_EX_* + SetWindowPos(HWND_BOTTOM) 拼出来的，
+/// macOS 没有等价 API，对应关系是：
+/// <list type="bullet">
+/// <item>HWND_BOTTOM（永远压在普通窗口之下）→ <c>NSWindow.setLevel(kCGDesktopWindowLevel)</c>。</item>
+/// <item>HWND_TOPMOST（浮在所有窗口之上）→ <c>NSWindow.setLevel(kCGFloatingWindowLevel)</c>。</item>
+/// <item>贴壁纸层还要「跟着所有桌面空间走、不进 Cmd+Tab」→ <c>setCollectionBehavior</c>。</item>
+/// <item>WS_EX_NOACTIVATE（点卡片不抢焦点）→ Avalonia 侧 <c>ShowActivated=false</c>（见分区窗）。</item>
+/// </list>
+/// </para>
+///
+/// <para>
+/// 取 NSWindow 指针有两条路：Avalonia 的 <c>TryGetPlatformHandle()</c>（Window 在 macOS 上
+/// 句柄就是 NSWindow；TopLevel 拿到的是 NSView，需要向上问一次 window），
+/// 以及反射 <c>PlatformImpl.MacOSTopLevelHandle.NSWindow</c>（该类型是 internal，编译期拿不到）。
+/// 两条都失败时返回 false —— 调用方据此降级（卡片退化成普通浮窗），绝不抛异常打断启动。
+/// </para>
+/// </summary>
+internal static class MacOsWindowInterop
+{
+    /// <summary>
+    /// 贴壁纸层：<c>kCGDesktopWindowLevel</c>（= AppKit 的 <c>NSDesktopWindowLevel</c>）。
+    /// 桌面壁纸与普通应用窗口都在它之上/之下由系统决定，桌面小部件就停在这一层。
+    /// </summary>
+    public const long DesktopWindowLevel = -2147483623;
+
+    /// <summary>
+    /// 浮层：<c>kCGFloatingWindowLevel</c>（= <c>NSWindowLevelForKey(.floating)</c>），
+    /// 对应 Windows 的 HWND_TOPMOST（标题栏图钉态）。
+    /// </summary>
+    public const long FloatingWindowLevel = 3;
+
+    /// <summary>
+    /// <c>NSWindowCollectionBehavior</c>：Stationary(1) | CanJoinAllSpaces(16) | IgnoresCycle(256)。
+    /// Stationary = 换桌面不跟着跑；CanJoinAllSpaces = 所有「桌面空间」都显示；
+    /// IgnoresCycle = 不参与 Cmd+Tab 轮换（对应 Windows 的 WS_EX_TOOLWINDOW）。
+    /// </summary>
+    public const long DesktopCollectionBehavior = 1 | 16 | 256;
+
+    private const string ObjC = "/usr/lib/libobjc.dylib";
+
+    [DllImport(ObjC, EntryPoint = "sel_registerName")]
+    private static extern nint sel_registerName([MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+
+    /// <summary>返回指针的 objc 消息（取 NSView 的 window 等）。</summary>
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern nint objc_msgSend_ptr(nint self, nint sel);
+
+    /// <summary>无返回值的 objc 消息（displayIfNeeded 等无参 setter）。</summary>
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern void objc_msgSend_void(nint self, nint sel);
+
+    /// <summary>参数为 64 位整数的 objc 消息（setLevel: / setCollectionBehavior:）。</summary>
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern void objc_msgSend_long(nint self, nint sel, long arg);
+
+    /// <summary>参数为 BOOL（1 字节）的 objc 消息（setIgnoresMouseEvents:）。</summary>
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern void objc_msgSend_bool(nint self, nint sel, byte arg);
+
+    /// <summary>
+    /// 取 TopLevel 对应的 NSWindow 指针。取不到返回 false，调用方走降级路径。
+    /// </summary>
+    public static bool TryGetNativeWindow(TopLevel top, out nint nsWindow)
+    {
+        nsWindow = nint.Zero;
+        if (top is null) return false;
+
+        try
+        {
+            // 1) 平台句柄：Window 在 macOS 上的 Handle 就是 NSWindow
+            var platform = top.TryGetPlatformHandle();
+            if (platform is not null && platform.Handle != nint.Zero)
+            {
+                if (string.Equals(platform.HandleDescriptor, "NSWindow", StringComparison.Ordinal))
+                {
+                    nsWindow = platform.Handle;
+                    return true;
+                }
+
+                // TopLevel（非 Window）拿到的是 NSView，向上问一次它的 window
+                var fromView = WindowFromView(platform.Handle);
+                if (fromView != nint.Zero)
+                {
+                    nsWindow = fromView;
+                    return true;
+                }
+            }
+
+            // 2) 反射 PlatformImpl → MacOSTopLevelHandle.NSWindow（internal 类型，只能反射取）
+            var impl = top.GetType()
+                .GetProperty("PlatformImpl", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                ?.GetValue(top);
+            if (impl is not null)
+            {
+                var nsWindowProp = impl.GetType()
+                    .GetProperty("NSWindow", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                var value = nsWindowProp?.GetValue(impl);
+                if (value is IntPtr handle && handle != nint.Zero)
+                {
+                    nsWindow = handle;
+                    return true;
+                }
+
+                // 形状不同时（不同 Avalonia 版本 NSWindow 可能是带 Handle 的对象）
+                var handleProp = impl.GetType()
+                    .GetProperty("Handle", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (handleProp?.GetValue(impl) is IntPtr nested && nested != nint.Zero)
+                {
+                    nsWindow = nested;
+                    return true;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[mac] 取 NSWindow 失败: {ex.Message}");
+        }
+
+        nsWindow = nint.Zero;
+        return false;
+    }
+
+    /// <summary>设置 NSWindow 层级（level）。拿不到窗口指针就什么都不做。</summary>
+    public static void SetLevel(TopLevel top, long level)
+    {
+        if (!TryGetNativeWindow(top, out var win)) return;
+        try
+        {
+            objc_msgSend_long(win, sel_registerName("setLevel:"), level);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[mac] setLevel 失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>贴到壁纸层（kCGDesktopWindowLevel）。</summary>
+    public static void SetDesktopLevel(TopLevel top) => SetLevel(top, DesktopWindowLevel);
+
+    /// <summary>浮到普通窗口之上（kCGFloatingWindowLevel，对应标题栏图钉）。</summary>
+    public static void SetFloatingLevel(TopLevel top) => SetLevel(top, FloatingWindowLevel);
+
+    /// <summary>设置窗口行为：跟随所有桌面空间、不参与 Cmd+Tab。</summary>
+    public static void SetCollectionBehavior(TopLevel top)
+    {
+        if (!TryGetNativeWindow(top, out var win)) return;
+        try
+        {
+            objc_msgSend_long(win, sel_registerName("setCollectionBehavior:"), DesktopCollectionBehavior);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[mac] setCollectionBehavior 失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>窗口是否忽略鼠标点击（true = 鼠标穿透，false = 正常接收）。</summary>
+    public static void SetIgnoresMouseEvents(TopLevel top, bool ignore)
+    {
+        if (!TryGetNativeWindow(top, out var win)) return;
+        try
+        {
+            objc_msgSend_bool(win, sel_registerName("setIgnoresMouseEvents:"), ignore ? (byte)1 : (byte)0);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[mac] setIgnoresMouseEvents 失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 强制窗口重绘一次：改完 level / collectionBehavior 后系统不一定立刻重新合成，
+    /// 这里显式 displayIfNeeded 一次，等价于 Windows 侧的 ForcePresent。
+    /// </summary>
+    public static void Redraw(TopLevel top)
+    {
+        if (!TryGetNativeWindow(top, out var win)) return;
+        try
+        {
+            objc_msgSend_void(win, sel_registerName("displayIfNeeded"));
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[mac] displayIfNeeded 失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>NSView → 它的 NSWindow（objc 消息 <c>window</c>）。</summary>
+    private static nint WindowFromView(nint view)
+    {
+        if (view == nint.Zero) return nint.Zero;
+        try
+        {
+            return objc_msgSend_ptr(view, sel_registerName("window"));
+        }
+        catch
+        {
+            return nint.Zero;
+        }
+    }
+}

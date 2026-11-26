@@ -56,7 +56,9 @@ artifacts/
 AGENTS.md
 
 # 本地文档（卖点/视频脚本/宣传片等，不发布；已跟踪的截图与构建文档保留）
-docs/
+# 例外：docs/comet/ 是 Comet 工作流的规格与验收记录，跟着代码一起进版本库。
+docs/*
+!docs/comet/
 
 # 本地草稿与展示工程
 scratch/

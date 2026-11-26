@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Threading;
 using MiHomeHub.Services;
@@ -75,6 +76,15 @@ public class CustomWindow : Window
         // 透明背景下 ClearType 的子像素会算错（文字出现红蓝彩边），统一走灰度抗锯齿。
         RenderOptions.SetTextRenderingMode(this, TextRenderingMode.Antialias);
 
+        // macOS 没有 Win32 命中测试，边缘缩放改走 Avalonia 指针事件（只在 macOS 上挂，
+        // Windows 的 WM_NCHITTEST 路径保持原样，互不干扰）。
+        if (OperatingSystem.IsMacOS())
+        {
+            PointerPressed += MacOnPointerPressed;
+            PointerMoved += MacOnPointerMoved;
+            PointerReleased += MacOnPointerReleased;
+        }
+
         // shell 激活路径也可能让系统把样式算回来，补一次。
         Activated += (_, _) => Dispatcher.UIThread.Post(RepairNow);
     }
@@ -103,6 +113,15 @@ public class CustomWindow : Window
     /// </summary>
     protected void SetSurfaceBounds(PixelRect bounds)
     {
+        // macOS 没有 Win32 外层矩形概念，用 Avalonia 的位置 + 客户区尺寸等价表达
+        if (!OperatingSystem.IsWindows())
+        {
+            Position = new PixelPoint(bounds.X, bounds.Y);
+            Width = bounds.Width;
+            Height = bounds.Height;
+            return;
+        }
+
         if (_hwnd == nint.Zero) return;
         DesktopNative.SetWindowPos(_hwnd, nint.Zero, bounds.X, bounds.Y, bounds.Width, bounds.Height,
             DesktopNative.SWP_NOZORDER | DesktopNative.SWP_NOOWNERZORDER | DesktopNative.SWP_NOACTIVATE);
@@ -132,6 +151,104 @@ public class CustomWindow : Window
         AttachChrome();
     }
 
+    /// <summary>
+    /// macOS 上的边缘缩放：没有 Win32 命中测试可用，改用 Avalonia 自己的指针事件算。
+    /// 与 Windows 版 HitTest 的几何一致（留白 + 带宽），只是坐标系从屏幕换成客户区。
+    /// </summary>
+    private enum MacResizeEdge { None, Left, Right, Top, Bottom, TopLeft, TopRight, BottomLeft, BottomRight }
+
+    private bool _macResizing;
+    private MacResizeEdge _macEdge = MacResizeEdge.None;
+    private PixelPoint _macResizeOrigin;
+    private double _macResizeStartWidth;
+    private double _macResizeStartHeight;
+
+    private void MacOnPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        var point = e.GetCurrentPoint(this);
+        if (!point.Properties.IsLeftButtonPressed) return;
+        var edge = MacResolveEdge(e.GetPosition(this));
+        if (edge == MacResizeEdge.None) return;
+
+        _macEdge = edge;
+        _macResizing = true;
+        _macResizeOrigin = Position;
+        _macResizeStartWidth = Width;
+        _macResizeStartHeight = Height;
+        e.Pointer.Capture(this);
+        e.Handled = true;
+    }
+
+    private void MacOnPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_macResizing || _macEdge == MacResizeEdge.None) return;
+
+        // 指针位置换算到屏幕坐标（客户区坐标 + 窗口左上角），与 Windows 版同口径
+        var screen = Avalonia.VisualExtensions.PointToScreen(this, e.GetPosition(this));
+        var dx = screen.X - _macResizeOrigin.X;
+        var dy = screen.Y - _macResizeOrigin.Y;
+
+        var width = _macResizeStartWidth;
+        var height = _macResizeStartHeight;
+        var x = (double)_macResizeOrigin.X;
+        var y = (double)_macResizeOrigin.Y;
+
+        if (_macEdge is MacResizeEdge.Left or MacResizeEdge.TopLeft or MacResizeEdge.BottomLeft)
+        {
+            width = Math.Max(MinWidth > 0 ? MinWidth : 1, _macResizeStartWidth + dx);
+            x = _macResizeOrigin.X + (_macResizeStartWidth - width);
+        }
+        if (_macEdge is MacResizeEdge.Right or MacResizeEdge.TopRight or MacResizeEdge.BottomRight)
+            width = Math.Max(MinWidth > 0 ? MinWidth : 1, _macResizeStartWidth + dx);
+        if (_macEdge is MacResizeEdge.Top or MacResizeEdge.TopLeft or MacResizeEdge.TopRight)
+        {
+            height = Math.Max(MinHeight > 0 ? MinHeight : 1, _macResizeStartHeight + dy);
+            y = _macResizeOrigin.Y + (_macResizeStartHeight - height);
+        }
+        if (_macEdge is MacResizeEdge.Bottom or MacResizeEdge.BottomLeft or MacResizeEdge.BottomRight)
+            height = Math.Max(MinHeight > 0 ? MinHeight : 1, _macResizeStartHeight + dy);
+
+        Width = width;
+        Height = height;
+        Position = new PixelPoint((int)Math.Round(x), (int)Math.Round(y));
+        e.Handled = true;
+    }
+
+    private void MacOnPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_macResizing) return;
+        _macResizing = false;
+        _macEdge = MacResizeEdge.None;
+        e.Pointer.Capture(null);
+        OnResizeInteractionChanged(false);
+    }
+
+    /// <summary>按留白 + 带宽判定指针落在哪条边；与 Windows 版 HitTest 的几何一致。</summary>
+    private MacResizeEdge MacResolveEdge(Point point)
+    {
+        var margin = EffectiveShadowMargin;
+        var band = Math.Max(ResizeBand, 1d);
+        var client = ClientSize;
+        if (client.Width <= 0 || client.Height <= 0) return MacResizeEdge.None;
+
+        // 留白为 0 时没有自绘阴影区，也就没有边缘缩放带（最大化时同理）
+        var nearLeft = point.X <= margin + band;
+        var nearRight = point.X >= client.Width - margin - band;
+        var nearTop = point.Y <= margin + band;
+        var nearBottom = point.Y >= client.Height - margin - band;
+
+        if (nearLeft && nearTop) return MacResizeEdge.TopLeft;
+        if (nearRight && nearTop) return MacResizeEdge.TopRight;
+        if (nearLeft && nearBottom) return MacResizeEdge.BottomLeft;
+        if (nearRight && nearBottom) return MacResizeEdge.BottomRight;
+        if (nearLeft) return MacResizeEdge.Left;
+        if (nearRight) return MacResizeEdge.Right;
+        if (nearTop) return MacResizeEdge.Top;
+        if (nearBottom) return MacResizeEdge.Bottom;
+        return MacResizeEdge.None;
+    }
+
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
@@ -159,6 +276,14 @@ public class CustomWindow : Window
 
     private void AttachChrome()
     {
+        // macOS 不走 Win32 窗口子类化：系统外框在 macOS 上本来就是隐藏的（SystemDecorations=None），
+        // 圆角与描边由派生窗的 Border 自绘，边缘缩放走指针事件。
+        if (!OperatingSystem.IsWindows())
+        {
+            RefreshSurfaceGeometry();
+            return;
+        }
+
         if (_hwnd == nint.Zero)
             _hwnd = TryGetPlatformHandle()?.Handle ?? nint.Zero;
         if (_hwnd == nint.Zero) return;

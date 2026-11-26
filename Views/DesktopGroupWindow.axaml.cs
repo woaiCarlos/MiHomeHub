@@ -10,6 +10,7 @@ using Avalonia.Controls;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using MiHomeHub.Services;
+using MiHomeHub.Services.MacOS;
 using MiHomeHub.ViewModels;
 
 namespace MiHomeHub.Views;
@@ -188,6 +189,14 @@ public partial class DesktopGroupWindow : Window
 
     private void AttachDesktop()
     {
+        // macOS 没有 HWND / Progman / DWM 这一套：贴桌面改成 NSWindow 的 level + collectionBehavior，
+        // 整条 Windows 路径（WndProc 子类、cloak、RGN 圆角、ACCENT 磨砂）一概不适用
+        if (OperatingSystem.IsMacOS())
+        {
+            AttachDesktopMac();
+            return;
+        }
+
         _hwnd = TryGetPlatformHandle()?.Handle ?? nint.Zero;
         if (_hwnd == nint.Zero) return;
 
@@ -232,9 +241,60 @@ public partial class DesktopGroupWindow : Window
     private static readonly bool DebugMode =
         Environment.GetEnvironmentVariable("MIHOMEHUB_DESKTOP_DEBUG") == "1";
 
+    /// <summary>
+    /// macOS 版贴桌面。Windows 那套「owner=Progman + 压底 + NOACTIVATE + DWM 圆角/ACCENT 磨砂」
+    /// 在 macOS 上没有对应物，逐项换成 AppKit 的等价手段：
+    /// <list type="bullet">
+    /// <item><b>不抢焦点</b>：ShowActivated=false（等价 Windows 的 WS_EX_NOACTIVATE）——
+    /// 点卡片不会把整个桌面窗口集抬到前台。</item>
+    /// <item><b>无边框</b>：SystemDecorations=None（XAML 里已设，这里只兜底）。</item>
+    /// <item><b>磨砂</b>：TransparencyLevelHint=AcrylicBlur（macOS 后端映射成 NSVisualEffectView 的 Blur 模式），
+    /// 非玻璃预设用 Transparent。</item>
+    /// <item><b>贴壁纸层</b>：NSWindow.setLevel(kCGDesktopWindowLevel)。</item>
+    /// <item><b>跟着所有桌面空间、不进 Cmd+Tab</b>：setCollectionBehavior(Stationary|CanJoinAllSpaces|IgnoresCycle)。</item>
+    /// <item><b>标题栏图钉（置顶）</b>：改用 kCGFloatingWindowLevel 抬出壁纸层。</item>
+    /// </list>
+    /// 拿不到 NSWindow 指针时 MacOsWindowInterop 内部会安静跳过：卡片退化成普通浮窗，程序不崩。
+    /// </summary>
+    private void AttachDesktopMac()
+    {
+        // 不抢焦点
+        ShowActivated = false;
+
+        // 无边框（XAML 已设时不重复写，省一次属性变更）
+        if (SystemDecorations != Avalonia.Controls.SystemDecorations.None)
+            SystemDecorations = Avalonia.Controls.SystemDecorations.None;
+
+        // 调试口子：macOS 上也允许「不贴桌面、置顶普通窗口」，方便肉眼核对排版
+        if (DebugMode)
+        {
+            Topmost = true;
+            ApplyChromeMac();
+            return;
+        }
+
+        // 磨砂 / 主题
+        ApplyChromeMac();
+
+        // 贴壁纸层 + 桌面空间行为
+        MacOsWindowInterop.SetCollectionBehavior(this);
+        MacOsWindowInterop.SetDesktopLevel(this);
+
+        // 上次退出前钉住的分区：开机直接回到浮层
+        if (_vm.IsTopmost)
+            MacOsWindowInterop.SetFloatingLevel(this);
+    }
+
     /// <summary>重打圆角 + 磨砂 + 桌面层级（外观变更、尺寸变化后调用）。</summary>
     public void ApplyChrome()
     {
+        // macOS：没有 DWM 圆角 / ACCENT 磨砂这套东西，只更新磨砂材质与主题
+        if (OperatingSystem.IsMacOS())
+        {
+            ApplyChromeMac();
+            return;
+        }
+
         var h = Hwnd;
         if (h == nint.Zero) return;
 
@@ -268,6 +328,30 @@ public partial class DesktopGroupWindow : Window
     }
 
     /// <summary>
+    /// macOS 版外观：
+    /// <list type="bullet">
+    /// <item>磨砂 = TransparencyLevelHint：玻璃预设用 AcrylicBlur（macOS 后端映射成
+    /// NSVisualEffectView 的 Blur 模式，是真的背景模糊），非玻璃预设用 Transparent（只剩描边和内容）。</item>
+    /// <item>浅色底色预设时整块分区切浅色主题，否则白底上仍是近白字。</item>
+    /// </list>
+    /// 圆角与阴影不在这里处理：macOS 上由 XAML 的 CornerRadius / BoxShadow 画，
+    /// 不依赖任何窗口级 API。
+    /// </summary>
+    private void ApplyChromeMac()
+    {
+        var look = DesktopHost.Look;
+
+        // 底色是浅色（白色预设）时整块切浅色主题：文字、图标、描边全跟着主题资源走深色版
+        var variant = DesktopPalette.IsLight(look) ? ThemeVariant.Light : ThemeVariant.Dark;
+        if (RequestedThemeVariant != variant) RequestedThemeVariant = variant;
+
+        // TransparencyLevelHint 是只读列表属性，必须整体重新赋值
+        TransparencyLevelHint = look.Glass
+            ? new[] { WindowTransparencyLevel.AcrylicBlur }
+            : new[] { WindowTransparencyLevel.Transparent };
+    }
+
+    /// <summary>
     /// 外观（背景浓度 / 毛玻璃 / 底色）改动后立即作用到这块分区：
     /// 1) 让 Avalonia 内容重画一帧 —— 底色是从 VM 换进来的画刷，必须真落到画面上；
     /// 2) 清掉旧 ACCENT 再按新参数重打，DWM 才会重建模糊层；
@@ -280,6 +364,14 @@ public partial class DesktopGroupWindow : Window
 
         var h = Hwnd;
         if (h == nint.Zero || !IsVisible || _dragging || _resizing) return;
+
+        // macOS：没有 ACCENT 磨砂层要清，只把材质 hint 与主题重新写一遍
+        if (OperatingSystem.IsMacOS())
+        {
+            ApplyChromeMac();
+            return;
+        }
+
         DesktopEmbed.ClearAcrylic(h);
         ApplyChrome();
         DesktopEmbed.NudgePresent(h);
@@ -296,6 +388,16 @@ public partial class DesktopGroupWindow : Window
     {
         var h = Hwnd;
         if (h == nint.Zero || !IsVisible || _dragging || _resizing) return;
+
+        // macOS：磨砂是 NSVisualEffectView 自己跟着内容重算的，没有「快照过期」这回事，
+        // 重新写一次 hint + 让窗口重画就够了
+        if (OperatingSystem.IsMacOS())
+        {
+            ApplyChromeMac();
+            MacOsWindowInterop.Redraw(this);
+            return;
+        }
+
         DesktopEmbed.ClearAcrylic(h);
         ApplyChrome();
         DesktopEmbed.ForcePresent(h);
@@ -327,6 +429,9 @@ public partial class DesktopGroupWindow : Window
     /// </summary>
     private void StartGuard()
     {
+        // macOS：不用补 ExStyle —— NSWindow 的 level 不会被系统重置，也就没有「掉了又被盖住」的问题
+        if (OperatingSystem.IsMacOS()) return;
+
         _guard?.Stop();
         _guardTicks = 0;
         _guard = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
@@ -372,6 +477,9 @@ public partial class DesktopGroupWindow : Window
     /// </summary>
     private void InstallWndProc()
     {
+        // macOS 没有 WndProc 可子类化（也没有 user32），这层压 Z 序的机制整块不存在
+        if (!OperatingSystem.IsWindows()) return;
+
         if (_hwnd == nint.Zero || _wndProcDelegate != null) return;
 
         _wndProcDelegate = WndProc;
@@ -383,6 +491,8 @@ public partial class DesktopGroupWindow : Window
     /// <summary>Avalonia 若重装过 WndProc，原样接回去继续压 Z 序，避免链到自己无限递归。</summary>
     private void EnsureWndProc()
     {
+        if (!OperatingSystem.IsWindows()) return;
+
         if (_hwnd == nint.Zero || _wndProcDelegate == null) return;
         var current = DesktopNative.GetWindowLongPtr(_hwnd, DesktopNative.GWL_WNDPROC);
         if (current == _wndProcPtr || current == nint.Zero) return;
@@ -447,6 +557,8 @@ public partial class DesktopGroupWindow : Window
 
     private void RestoreWndProc()
     {
+        if (!OperatingSystem.IsWindows()) return;
+
         if (_hwnd != nint.Zero && _originalWndProc != nint.Zero && _wndProcDelegate != null)
         {
             var current = DesktopNative.GetWindowLongPtr(_hwnd, DesktopNative.GWL_WNDPROC);
@@ -686,6 +798,15 @@ public partial class DesktopGroupWindow : Window
     /// </summary>
     private void ApplyTopmost(bool on)
     {
+        // macOS：置顶 = 把 NSWindow 的 level 在「壁纸层」与「浮层」之间切换，
+        // 其它（无边框、不抢焦点）本来就是 Avalonia 侧的事，这里一概不动
+        if (OperatingSystem.IsMacOS())
+        {
+            if (on) MacOsWindowInterop.SetFloatingLevel(this);
+            else MacOsWindowInterop.SetDesktopLevel(this);
+            return;
+        }
+
         var h = Hwnd;
         if (h == nint.Zero) return;
 
@@ -738,7 +859,7 @@ public partial class DesktopGroupWindow : Window
 
     public void BeginDrag()
     {
-        if (!DesktopNative.GetCursorPos(out var p)) return;
+        if (!CursorPosition.TryGet(out var p)) return;
         _dragging = true;
         _dragCursor = (p.X, p.Y);
         _dragOrigin = Position;
@@ -746,7 +867,7 @@ public partial class DesktopGroupWindow : Window
 
     public void UpdateDrag()
     {
-        if (!_dragging || !DesktopNative.GetCursorPos(out var p)) return;
+        if (!_dragging || !CursorPosition.TryGet(out var p)) return;
         Position = new PixelPoint(_dragOrigin.X + (p.X - _dragCursor.X),
             _dragOrigin.Y + (p.Y - _dragCursor.Y));
     }
@@ -760,7 +881,7 @@ public partial class DesktopGroupWindow : Window
 
     public void BeginResize(bool fromLeft = false)
     {
-        if (!DesktopNative.GetCursorPos(out var p)) return;
+        if (!CursorPosition.TryGet(out var p)) return;
         _resizing = true;
         _resizeFromLeft = fromLeft;
         _dragCursor = (p.X, p.Y);
@@ -770,7 +891,7 @@ public partial class DesktopGroupWindow : Window
 
     public void UpdateResize()
     {
-        if (!_resizing || !DesktopNative.GetCursorPos(out var p)) return;
+        if (!_resizing || !CursorPosition.TryGet(out var p)) return;
         var scale = RenderScaling <= 0 ? 1 : RenderScaling;
 
         if (!_resizeFromLeft)
