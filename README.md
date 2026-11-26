@@ -313,6 +313,15 @@ bash build/macos/package-macos.sh \
 - **安装方式**：Windows 用 Inno Setup 安装包，macOS 用 `.dmg` 拖进「应用程序」。
 - **开机自启**：Windows 版写注册表 Run 键，macOS 版写 `~/Library/LaunchAgents/com.mihomehub.app.plist`
   （`Services/MacOS/MacOsLaunchAgent.cs`），在「系统设置 → 通用 → 登录项」里能看到。
+- **标题栏按钮**：Windows 版右上角是方块「最小化 / 最大化 / 关闭」；macOS 版按原生习惯换成左上角
+  红黄绿三个圆点（红＝关窗但应用继续驻留托盘，黄＝最小化到 Dock、点 Dock 图标可还原，
+  绿＝铺满工作区）。**macOS 上没有真全屏**：Avalonia 的 macOS 后端在 `WindowState.FullScreen`
+  下只改状态位、不改窗口尺寸，原生 `toggleFullScreen:` 对自绘无边框窗口也不生效，
+  所以绿键做的是「铺满工作区」而不是系统全屏。
+- **窗口边缘缩放**：Windows 用 `WM_NCHITTEST` 让系统做边缘命中；macOS 没有这套消息，
+  改由 `Controls/CustomWindow.cs` 自己按指针事件判定卡片边缘（阴影留白 34 DIP 内的 8 DIP 带宽）
+  并计算新尺寸与位置。最小化时 macOS 侧保留主界面树（Windows 侧会卸下内容省内存），
+  避免从 Dock 还原后主界面空白。
 - **桌面分区卡片**：Windows 靠 `SetWindowLongPtr(GWL_HWNDPARENT)` 把窗口挂到桌面层（Progman），
   macOS 没有这层机制，改用 AppKit 把窗口的 `level` 设为 `kCGDesktopWindowLevel`
   并设 `NSWindowCollectionBehaviorStationary | CanJoinAllSpaces | IgnoresCycle`
