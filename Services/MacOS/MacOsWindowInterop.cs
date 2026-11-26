@@ -102,11 +102,15 @@ internal static class MacOsWindowInterop
             }
 
             // 2) 反射 PlatformImpl → MacOSTopLevelHandle.NSWindow（internal 类型，只能反射取）
-            var impl = top.GetType()
-                .GetProperty("PlatformImpl", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-                ?.GetValue(top);
-            if (impl is not null)
+            //    注意：Window 上 TopLevel 与 Window 各有一个同名 PlatformImpl 属性，
+            //    用 GetProperty 查会抛 AmbiguousMatchException，所以这里遍历同名属性逐个试。
+            foreach (var implProp in top.GetType()
+                         .GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
             {
+                if (!string.Equals(implProp.Name, "PlatformImpl", StringComparison.Ordinal)) continue;
+                var impl = implProp.GetValue(top);
+                if (impl is null) continue;
+
                 var nsWindowProp = impl.GetType()
                     .GetProperty("NSWindow", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
                 var value = nsWindowProp?.GetValue(impl);

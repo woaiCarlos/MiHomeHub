@@ -159,7 +159,8 @@ public class CustomWindow : Window
 
     private bool _macResizing;
     private MacResizeEdge _macEdge = MacResizeEdge.None;
-    private PixelPoint _macResizeOrigin;
+    private Point _macPressPoint;          // 按下时的客户区坐标（DIP）
+    private PixelPoint _macResizeOrigin;   // 按下时的窗口原点（macOS 上是逻辑点）
     private double _macResizeStartWidth;
     private double _macResizeStartHeight;
 
@@ -173,6 +174,9 @@ public class CustomWindow : Window
 
         _macEdge = edge;
         _macResizing = true;
+        // 基准是「按下的那一点」，不是窗口原点：增量必须是这一次的位移，
+        // 否则第一次动鼠标就会把尺寸改成「起点尺寸 + 指针在窗口里的偏移」，窗口当场跳一下。
+        _macPressPoint = e.GetPosition(this);
         _macResizeOrigin = Position;
         _macResizeStartWidth = Width;
         _macResizeStartHeight = Height;
@@ -184,30 +188,36 @@ public class CustomWindow : Window
     {
         if (!_macResizing || _macEdge == MacResizeEdge.None) return;
 
-        // 指针位置换算到屏幕坐标（客户区坐标 + 窗口左上角），与 Windows 版同口径
-        var screen = Avalonia.VisualExtensions.PointToScreen(this, e.GetPosition(this));
-        var dx = screen.X - _macResizeOrigin.X;
-        var dy = screen.Y - _macResizeOrigin.Y;
+        // 位移量取客户区坐标之差（DIP）。macOS 上 1 DIP == 1 逻辑点，
+        // 与 Position（macOS 上也是逻辑点）同一单位，可以直接相加。
+        var current = e.GetPosition(this);
+        var dx = current.X - _macPressPoint.X;
+        var dy = current.Y - _macPressPoint.Y;
+
+        var minWidth = MinWidth > 0 ? MinWidth : 1;
+        var minHeight = MinHeight > 0 ? MinHeight : 1;
 
         var width = _macResizeStartWidth;
         var height = _macResizeStartHeight;
         var x = (double)_macResizeOrigin.X;
         var y = (double)_macResizeOrigin.Y;
 
+        // 左 / 上边缘：边缘跟手移动，窗口向那一侧让位 —— 宽度变小、起点右移。
         if (_macEdge is MacResizeEdge.Left or MacResizeEdge.TopLeft or MacResizeEdge.BottomLeft)
         {
-            width = Math.Max(MinWidth > 0 ? MinWidth : 1, _macResizeStartWidth + dx);
+            width = Math.Max(minWidth, _macResizeStartWidth - dx);
             x = _macResizeOrigin.X + (_macResizeStartWidth - width);
         }
+        // 右 / 下边缘：宽度随指针方向变大。
         if (_macEdge is MacResizeEdge.Right or MacResizeEdge.TopRight or MacResizeEdge.BottomRight)
-            width = Math.Max(MinWidth > 0 ? MinWidth : 1, _macResizeStartWidth + dx);
+            width = Math.Max(minWidth, _macResizeStartWidth + dx);
         if (_macEdge is MacResizeEdge.Top or MacResizeEdge.TopLeft or MacResizeEdge.TopRight)
         {
-            height = Math.Max(MinHeight > 0 ? MinHeight : 1, _macResizeStartHeight + dy);
+            height = Math.Max(minHeight, _macResizeStartHeight - dy);
             y = _macResizeOrigin.Y + (_macResizeStartHeight - height);
         }
         if (_macEdge is MacResizeEdge.Bottom or MacResizeEdge.BottomLeft or MacResizeEdge.BottomRight)
-            height = Math.Max(MinHeight > 0 ? MinHeight : 1, _macResizeStartHeight + dy);
+            height = Math.Max(minHeight, _macResizeStartHeight + dy);
 
         Width = width;
         Height = height;
@@ -231,12 +241,23 @@ public class CustomWindow : Window
         var band = Math.Max(ResizeBand, 1d);
         var client = ClientSize;
         if (client.Width <= 0 || client.Height <= 0) return MacResizeEdge.None;
+        // 留白为 0（最大化）时卡片贴着窗口边，没有边缘缩放带
+        if (margin <= 0d) return MacResizeEdge.None;
 
-        // 留白为 0 时没有自绘阴影区，也就没有边缘缩放带（最大化时同理）
-        var nearLeft = point.X <= margin + band;
-        var nearRight = point.X >= client.Width - margin - band;
-        var nearTop = point.Y <= margin + band;
-        var nearBottom = point.Y >= client.Height - margin - band;
+        // 卡片是放在客户区里的（RootSurface 的 Margin = margin），
+        // 缩放带要贴着卡片边缘，和 Windows 版 HitTest 的几何完全一致：
+        //   左边缘在 margin 处，右边缘在 client.Width - margin 处，
+        //   带宽 band 骑在边缘上（边缘 -band ~ 边缘 +band）。
+        // 之前写成「0 ~ margin+band」整条留白都算边，位置和 Windows 版对不上。
+        var left = margin;
+        var right = client.Width - margin;
+        var top = margin;
+        var bottom = client.Height - margin;
+
+        var nearLeft = point.X >= left - band && point.X <= left + band;
+        var nearRight = point.X >= right - band && point.X <= right + band;
+        var nearTop = point.Y >= top - band && point.Y <= top + band;
+        var nearBottom = point.Y >= bottom - band && point.Y <= bottom + band;
 
         if (nearLeft && nearTop) return MacResizeEdge.TopLeft;
         if (nearRight && nearTop) return MacResizeEdge.TopRight;

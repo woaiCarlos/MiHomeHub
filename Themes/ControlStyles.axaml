@@ -284,6 +284,43 @@
         <Style Selector="Button.WinBtn.close:pointerover">
             <Setter Property="Foreground" Value="White"/>
         </Style>
+        <!-- macOS 红绿灯 12×12 圆点：悬停才显示 ×/−/对角箭头，颜色照搬系统 -->
+        <Style Selector="Button.MacLight">
+            <Setter Property="Width" Value="12"/>
+            <Setter Property="Height" Value="12"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Grid>
+                        <Ellipse Name="Dot" Width="12" Height="12" Fill="#FF5F57"/>
+                        <Path Name="Glyph" Width="8" Height="8" Stretch="Uniform"
+                              StrokeThickness="1.4" StrokeLineCap="Round" IsVisible="False"/>
+                    </Grid>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.MacLight.min /template/ Ellipse#Dot">
+            <Setter Property="Fill" Value="#FEBC2E"/>
+        </Style>
+        <Style Selector="Button.MacLight.zoom /template/ Ellipse#Dot">
+            <Setter Property="Fill" Value="#28C840"/>
+        </Style>
+        <Style Selector="Button.MacLight.close /template/ Path#Glyph">
+            <Setter Property="Data" Value="{StaticResource GeoClose}"/>
+            <Setter Property="Stroke" Value="#7A0B00"/>
+        </Style>
+        <Style Selector="Button.MacLight.min /template/ Path#Glyph">
+            <Setter Property="Data" Value="{StaticResource GeoMin}"/>
+            <Setter Property="Stroke" Value="#7A5200"/>
+        </Style>
+        <Style Selector="Button.MacLight.zoom /template/ Path#Glyph">
+            <Setter Property="Data" Value="{StaticResource GeoZoom}"/>
+            <Setter Property="Stroke" Value="#0B5A1E"/>
+        </Style>
+        <Style Selector="Button.MacLight:pointerover /template/ Path#Glyph">
+            <Setter Property="IsVisible" Value="True"/>
+        </Style>
         <!-- 标题栏主题钮 36×36（抽屉关闭钮可覆写 Width/Height/Padding） -->
         <Style Selector="Button.ThemeBtn">
             <Setter Property="Width" Value="36"/>

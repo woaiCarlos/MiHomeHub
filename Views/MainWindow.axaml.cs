@@ -516,6 +516,20 @@ public partial class MainWindow : CustomWindow
 
     private void OnCloseClick(object? sender, RoutedEventArgs e) => Close();
 
+    // ---------- macOS 红绿灯 ----------
+    // 红：关掉窗口但应用继续活着（原生 mac 的语义）。走正常的 Close 流程，
+    // 于是「关闭时收进托盘」这个设置仍然生效：默认关窗后驻留在菜单栏。
+    private void OnMacCloseClick(object? sender, RoutedEventArgs e) => Close();
+
+    // 黄：最小化到 Dock。macOS 上 WindowState=Minimized 会真的把 NSWindow
+    // 收进 Dock（原生 miniaturize），点 Dock 图标能还原。
+    private void OnMacMinClick(object? sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    // 绿：铺满工作区。Avalonia 的 macOS 后端把 WindowState.FullScreen 只当状态位，
+    // 不改窗口尺寸（实测 bounds 不变），所以这里用「铺满工作区」这一档，
+    // 行为上等同原生 mac 里「不支持全屏的窗口按绿键放大」。
+    private void OnMacZoomClick(object? sender, RoutedEventArgs e) => ToggleMaximize();
+
     private void ToggleMaximize()
     {
         if (_isMaximized)
