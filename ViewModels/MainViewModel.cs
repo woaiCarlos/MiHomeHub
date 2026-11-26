@@ -4473,8 +4473,11 @@ public partial class MainViewModel : ObservableObject
     public string AppVersionText { get; } =
         $"版本 {typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.0.0"} · by Feiyu";
 
-    /// <summary>关于页「开源仓库」链接。</summary>
-    public string RepoUrl { get; } = "https://github.com/Feiyudevs/MiHomeHub";
+    /// <summary>关于页「开源仓库」链接：Windows 版指向上游仓库；macOS 版指到承载该二进制的 fork
+    /// （GPL-3.0 第 6 节要求能拿到与二进制对应的完整源码，macOS 代码只存在于 fork 的移植分支上）。</summary>
+    public string RepoUrl { get; } = OperatingSystem.IsMacOS()
+        ? "https://github.com/woaiCarlos/MiHomeHub"
+        : "https://github.com/Feiyudevs/MiHomeHub";
 
     /// <summary>关于页「作者网站」链接。</summary>
     public string AuthorUrl { get; } = "https://feiyux.cn/";
