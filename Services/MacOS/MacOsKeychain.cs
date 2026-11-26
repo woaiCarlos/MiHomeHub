@@ -8,9 +8,22 @@ using System.Text;
 namespace MiHomeHub.Services.MacOS;
 
 /// <summary>
-/// macOS 钥匙串（Security.framework 通用密码）读写。
+/// macOS 钥匙串（通用密码）读写：Security.framework 的 SecKeychain* 系列。
 /// 用来存登录凭证：auth.json 的密文只落在当前 macOS 用户的登录钥匙串里，
 /// 别的用户 / 别的机器拿不到。对应 Windows 侧的 DPAPI（同样是「只有当前系统用户能解密」）。
+/// <para>
+/// 为什么用这一组老 API 而不是 SecItemAdd/SecItemCopyMatching：
+/// SecItem 系列要求调用方有 application-identifier / keychain-access-groups 权限，
+/// 本项目是自签（ad-hoc）分发，没有这些权限，实测 SecItemAdd 直接返回 errSecParam(-50)；
+/// 而 SecKeychain* 这组写的是用户登录钥匙串，自签应用照样能用，实测正常。
+/// 将来如果拿到正式开发者签名再迁到 SecItem 系列。
+/// </para>
+/// <para>
+/// <b>踩过的坑（别再改错）</b>：SecKeychainItemFreeContent 的真实签名是
+/// <c>OSStatus SecKeychainItemFreeContent(SecKeychainAttributeList *attrList, void *data)</c>，
+/// 是<b>两个</b>参数。少写一个参数会让原生层把随机值当 attrList，
+/// 里面 CFHash(NULL) 直接 abort——表现为「扫码登录后进程立刻闪退」。
+/// </para>
 /// <para>
 /// 所有调用都包了 try/catch 且失败只返回 false/null：第一次访问系统可能会弹钥匙串授权框，
 /// 用户拒绝或非交互环境下会直接失败——那种情况要静默降级（调用方回退明文），
@@ -45,6 +58,7 @@ internal static class MacOsKeychain
                 (uint)name.Length, name,
                 (uint)secret.Length, secret,
                 out var itemRef);
+            if (itemRef != IntPtr.Zero) CFRelease(itemRef);  // 条目本身留在钥匙串里，只放掉我们这个引用
             return status == ErrorSuccess;
         }
         catch
@@ -68,7 +82,7 @@ internal static class MacOsKeychain
                 IntPtr.Zero,
                 (uint)service.Length, service,
                 (uint)name.Length, name,
-                out var length, out var data, out _);
+                out var length, out var data, out var itemRef);
             if (status != ErrorSuccess || data == IntPtr.Zero) return null;
             try
             {
@@ -79,8 +93,9 @@ internal static class MacOsKeychain
             }
             finally
             {
-                // 密码内容是系统分配的一块内存，读完必须还回去，否则会一直泄漏
-                SecKeychainItemFreeContent(data);
+                // 密码内容是系统分配的一块内存，读完必须还回去，否则会一直泄漏。
+                // 注意签名有两个参数：attrList 传 NULL，data 传内容指针。
+                SecKeychainItemFreeContent(IntPtr.Zero, data);
             }
         }
         catch
@@ -115,7 +130,7 @@ internal static class MacOsKeychain
             (uint)account.Length, account,
             out _, out var data, out var itemRef);
         if (status != ErrorSuccess) return; // 没有旧条目，不用删
-        if (data != IntPtr.Zero) SecKeychainItemFreeContent(data);
+        if (data != IntPtr.Zero) SecKeychainItemFreeContent(IntPtr.Zero, data);
         if (itemRef != IntPtr.Zero) SecKeychainItemDelete(itemRef);
     }
 
@@ -132,6 +147,13 @@ internal static class MacOsKeychain
     [DllImport("/System/Library/Frameworks/Security.framework/Security")]
     private static extern int SecKeychainItemDelete(IntPtr itemRef);
 
+    /// <summary>
+    /// 释放 SecKeychainFindGenericPassword 返回的内容。
+    /// 原生签名是 (SecKeychainAttributeList *attrList, void *data)——两个参数，少写一个会 abort。
+    /// </summary>
     [DllImport("/System/Library/Frameworks/Security.framework/Security")]
-    private static extern int SecKeychainItemFreeContent(IntPtr content);
+    private static extern int SecKeychainItemFreeContent(IntPtr attrList, IntPtr data);
+
+    [DllImport("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")]
+    private static extern void CFRelease(IntPtr cf);
 }
