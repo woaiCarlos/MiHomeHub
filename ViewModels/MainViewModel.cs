@@ -1,4 +1,4 @@
-﻿// Copyright (C) 2026 Feiyu
+// Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
@@ -4657,7 +4657,9 @@ public partial class MainViewModel : ObservableObject
         // 便携运行（直接跑 publish\sc-win-x64\MiHomeHub.exe）不自动更新：安装器会装到默认目录并另起一份
         if (!UpdateService.IsRunningFromInstall(out var installRoot))
         {
-            UpdateStatusText = "便携运行请到 Release 页下载安装包；自动更新只对已安装版本生效";
+            UpdateStatusText = OperatingSystem.IsMacOS()
+                ? "请从 .app 里启动后再更新；直接跑可执行文件无法自动替换应用"
+                : "便携运行请到 Release 页下载安装包；自动更新只对已安装版本生效";
             Log("自动更新已跳过：当前不是安装目录里的实例");
             return;
         }
@@ -4682,7 +4684,7 @@ public partial class MainViewModel : ObservableObject
                 ["ok"] = true,
                 ["version"] = manifest.Version,
             });
-            UpdateStatusText = "正在启动安装程序…";
+            UpdateStatusText = OperatingSystem.IsMacOS() ? "正在替换应用并重启…" : "正在启动安装程序…";
             Log($"更新包已就绪：{setup}（目标 {installRoot}）");
             TelemetryService.Track("update_install", "安装更新", new Dictionary<string, object?>
             {

@@ -36,7 +36,7 @@ public static class SingleInstance
     /// <summary>抢占互斥体并备好「弹主界面」事件。返回 false 表示已有实例在跑。</summary>
     public static bool TryAcquire()
     {
-        if (OperatingSystem.IsMacOS()) return TryAcquireMac();
+        if (!OperatingSystem.IsWindows()) return TryAcquireMac();
 
         _mutex = new Mutex(true, MutexName, out var acquired);
         if (!acquired) return false;
@@ -48,7 +48,7 @@ public static class SingleInstance
     /// <summary>第二个实例：通知已驻留进程弹主界面。</summary>
     public static void SignalShowMain()
     {
-        if (OperatingSystem.IsMacOS())
+        if (!OperatingSystem.IsWindows())
         {
             try
             {
@@ -80,7 +80,7 @@ public static class SingleInstance
     /// <summary>首个实例：线程池常驻等信号，收到后回到 UI 线程弹主界面。</summary>
     public static void BeginWatch(Action onShowMain)
     {
-        if (OperatingSystem.IsMacOS())
+        if (!OperatingSystem.IsWindows())
         {
             lock (SignalLock) _lastSignalWrite = ReadSignalWrite();
             _signalTimer = new Timer(_ =>

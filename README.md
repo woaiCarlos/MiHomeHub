@@ -330,8 +330,13 @@ bash build/macos/package-macos.sh \
   的判断从 Win32 前台窗口换成了 `NSWorkspace.frontmostApplication`。
 - **内存整理**：Windows 收缩工作集用 `SetProcessWorkingSetSize`，macOS 换用
   `malloc_zone_pressure_relief`（`Services/MemoryTrimmer.cs`）。
-- **自动更新**：macOS 侧清单是 `update-macos-<rid>.json`，随 Release 一起发布；未公证的包更新后同样要重新放行一次。
-  macOS 不做「安装目录内自动更新」（`SetupPaths.FindInstalledRoot` 在非 Windows 返回 null）。
+- **自动更新**：macOS 侧清单是 `update-macos-<rid>.json`（`osx-arm64` / `osx-x64` 各一份），
+  随 Release 一起发布；客户端从 `.app` 启动时会自动检查更新，命中后挂载 `.dmg`、
+  把新版本换到当前 `.app` 位置再重新拉起（`Services/MacOS/MacOsUpdater.cs`）。
+  应用装在没有写权限的位置（或者直接跑裸可执行文件）时，只打开镜像请用户手动拖拽，不硬失败。
+  macOS 版的发布仓库是 <https://github.com/woaiCarlos/MiHomeHub>（上游仓库还没有 macOS 流水线），
+  可用环境变量 `MIHOMEHUB_UPDATE_REPO` 指向别的仓库。
+  未公证的包更新后同样要重新放行一次（Gatekeeper 每次都问）。
 - **公证**：没有付费 Apple Developer ID 时默认不公证，也不做 stapling。
 
 ### 辅助功能权限（全局快捷键 / 双击桌面）
