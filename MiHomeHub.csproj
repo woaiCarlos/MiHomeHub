@@ -93,6 +93,9 @@
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.9" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
     <PackageReference Include="QRCoder" Version="1.6.0" />
+    <!-- 传递依赖 Avalonia.Desktop → Tmds.DBus.Protocol 0.21.2 带高危公告
+         GHSA-xrw6-gwf8-vvr9（只在 Linux 的 DBus 通路上用得上，这里只把版本抬到已修复的 0.21.3）。 -->
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.21.3" />
   </ItemGroup>
 
 </Project>
