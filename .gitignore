@@ -55,10 +55,13 @@ artifacts/
 # Internal agent workflow notes (kept locally, not published)
 AGENTS.md
 
-# 本地文档（卖点/视频脚本/宣传片等，不发布；已跟踪的截图与构建文档保留）
-# 例外：docs/comet/ 是 Comet 工作流的规格与验收记录，跟着代码一起进版本库。
+# 本地文档（卖点/视频脚本/宣传片等，不发布）
+# 例外：docs/ 下的截图与说明文档可以进仓库。
 docs/*
-!docs/comet/
+!docs/screenshots/
+!docs/*.md
+# Comet 工作流产物（需求 / 规格 / 验收记录），只留本机，不进仓库。
+docs/comet/
 
 # 本地草稿与展示工程
 scratch/
