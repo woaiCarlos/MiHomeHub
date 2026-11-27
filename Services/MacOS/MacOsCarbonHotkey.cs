@@ -21,14 +21,17 @@ namespace MiHomeHub.Services.MacOS;
 /// </para>
 ///
 /// <para>
-/// 代价：Carbon 只能注册<b>固定组合</b>（注册时就要知道键位），不能像 CGEventTap 那样
-/// 监听任意按键去「录制」组合。所以组合要么用预设，要么用系统设置里手填。
+/// <b>支持同时注册多条</b>：每条绑定拿一个自己的 <c>comboId</c>，按下时按 comboId 分发。
+/// 这样「多条快捷键、每条各自绑定不同设备」在 macOS 上和 Windows 版对齐
+/// （Windows 是 WH_KEYBOARD_LL 一次装上、匹配 N 条）。
 /// </para>
 ///
 /// <para>
-/// 用法：<see cref="TryRegister"/> 注册一组组合，按下时回调 <see cref="Pressed"/>；
-/// 注册失败（组合被别的程序占用 / 组合非法）返回 false，调用方据此提示用户。
+/// 代价：Carbon 不能像 CGEventTap 那样监听任意按键去「录制」组合，所以组合要先录好
+/// （录制走 CGEventTap，没有辅助功能权限时退回窗口内录制）再注册；
+/// 另外 Carbon 热键<b>不会吞掉按键</b>——按下组合键时前台程序照样能收到这组键。
 /// </para>
+///
 /// </summary>
 internal static class MacOsCarbonHotkey
 {
@@ -46,6 +49,9 @@ internal static class MacOsCarbonHotkey
     private const uint ParamDirectObject = 0x2D2D2D2D; // '----'
     private const uint TypeEventHotKeyId = 0x686B6964; // 'hkid'
     private const uint HotKeySignature = 0x6B484B59; // 'kHKY'
+
+    /// <summary>旧接口（桌面组件快捷键）用的组合号。</summary>
+    public const int LegacyComboId = 1;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct EventTypeSpec
@@ -86,32 +92,117 @@ internal static class MacOsCarbonHotkey
     [DllImport(Carbon)]
     private static extern int GetEventParameter(
         nint evt, uint name, uint desiredType, out uint actualType,
-        uint size, out uint actualSize, nint data);
+        uint size, out uint actualSize, ref EventHotKeyId data);
 
     // ===== 运行期状态 =====
     private static readonly object Gate = new();
     private static EventHandlerProc? _handlerProc;   // 委托必须被强引用：交给原生后它不会帮我们保活
     private static nint _handlerRef;
-    private static nint _hotKeyRef;
-    private static string _currentCombo = "";
 
-    /// <summary>快捷键被按下（已在 UI 线程上投递）。参数是触发的组合字符串。</summary>
+    /// <summary>组合号 → 原生热键引用。</summary>
+    private static readonly Dictionary<int, nint> HotKeyRefs = new();
+
+    /// <summary>组合号 → 组合字符串（给界面显示用）。</summary>
+    private static readonly Dictionary<int, string> Combos = new();
+
+    /// <summary>快捷键被按下（已在 UI 线程上投递）。参数是组合字符串——只有 <see cref="LegacyComboId"/> 会走这里。</summary>
     public static event Action<string>? Pressed;
+
+    /// <summary>快捷键被按下（已在 UI 线程上投递）。参数是组合号，每条注册各有各的号。</summary>
+    public static event Action<int>? ComboPressed;
 
     /// <summary>当前已注册的组合（没有注册时为空串）。</summary>
     public static string CurrentCombo
     {
-        get { lock (Gate) return _currentCombo; }
+        get
+        {
+            lock (Gate)
+            {
+                return Combos.TryGetValue(LegacyComboId, out var combo) ? combo : "";
+            }
+        }
     }
 
     /// <summary>
-    /// 注册一个全局快捷键（会先注销旧的）。
-    /// 组合写法：<c>Alt+Cmd+D</c>、<c>Ctrl+Shift+F12</c>、<c>Cmd+1</c>……
+    /// 装好 Carbon 热键事件处理器（幂等）。返回 false 表示装不上 —— 这时全局热键完全不可用。
+    /// 不需要任何权限，只是把一个事件处理器挂到应用事件目标上。
+    /// </summary>
+    public static bool EnsureHandler()
+    {
+        lock (Gate)
+        {
+            if (_handlerRef != nint.Zero) return true;
+
+            try
+            {
+                _handlerProc = OnHotKey;
+                var types = new[] { new EventTypeSpec { EventClass = EventClassKeyboard, EventKind = EventHotKeyPressed } };
+                var status = InstallEventHandler(GetApplicationEventTarget(), _handlerProc, 1, types, nint.Zero, out _handlerRef);
+                if (status != 0 || _handlerRef == nint.Zero)
+                {
+                    DesktopLog.Write($"[mac] 安装 Carbon 热键事件处理器失败 status={status}");
+                    _handlerProc = null;
+                    return false;
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                DesktopLog.Write($"[mac] 安装 Carbon 热键事件处理器异常: {ex.GetType().Name}: {ex.Message}");
+                _handlerProc = null;
+                return false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 注册一条全局快捷键。组合号由调用方分配（同一条绑定重注册时沿用同一个号）。
     /// 返回 false 表示注册失败（组合非法 / 已被别的程序占用）。
+    /// </summary>
+    public static bool TryRegister(int comboId, uint keyCode, uint modifiers)
+    {
+        if (!EnsureHandler()) return false;
+
+        lock (Gate)
+        {
+            try
+            {
+                // 同一个组合号重复注册时先注销旧的
+                if (HotKeyRefs.TryGetValue(comboId, out var oldRef))
+                {
+                    try { UnregisterEventHotKey(oldRef); } catch { /* 注销失败无所谓 */ }
+                    HotKeyRefs.Remove(comboId);
+                }
+
+                var id = new EventHotKeyId { Signature = HotKeySignature, Id = (uint)comboId };
+                var reg = RegisterEventHotKey(keyCode, modifiers, id, GetApplicationEventTarget(), 0, out var hotKeyRef);
+                if (reg != 0 || hotKeyRef == nint.Zero)
+                {
+                    DesktopLog.Write($"[mac] 注册全局快捷键失败 status={reg} comboId={comboId}");
+                    return false;
+                }
+
+                HotKeyRefs[comboId] = hotKeyRef;
+                Combos[comboId] = DescribeCombo(modifiers, keyCode);
+                DesktopLog.Write($"[mac] 已注册全局快捷键 comboId={comboId} combo={Combos[comboId]}（Carbon，免辅助功能权限）");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                DesktopLog.Write($"[mac] 注册全局快捷键异常: {ex.GetType().Name}: {ex.Message}");
+                return false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 按组合字符串注册（旧接口，桌面组件快捷键在用）：会先注销这个组合号上的旧注册。
+    /// 组合写法：<c>Alt+Cmd+D</c>、<c>Ctrl+Shift+F12</c>、<c>Cmd+1</c>……
     /// </summary>
     public static bool TryRegister(string combo)
     {
-        Unregister();
+        Unregister(LegacyComboId);
 
         if (string.IsNullOrWhiteSpace(combo)) return true;
         if (!TryParse(combo, out var keyCode, out var modifiers))
@@ -120,55 +211,36 @@ internal static class MacOsCarbonHotkey
             return false;
         }
 
+        return TryRegister(LegacyComboId, keyCode, modifiers);
+    }
+
+    /// <summary>注销某个组合号上的快捷键。</summary>
+    public static void Unregister(int comboId)
+    {
         lock (Gate)
         {
-            try
+            if (HotKeyRefs.TryGetValue(comboId, out var hotKeyRef))
             {
-                if (_handlerRef == nint.Zero)
-                {
-                    _handlerProc = OnHotKey;
-                    var types = new[] { new EventTypeSpec { EventClass = EventClassKeyboard, EventKind = EventHotKeyPressed } };
-                    var status = InstallEventHandler(GetApplicationEventTarget(), _handlerProc, 1, types, nint.Zero, out _handlerRef);
-                    if (status != 0 || _handlerRef == nint.Zero)
-                    {
-                        DesktopLog.Write($"[mac] 安装 Carbon 热键事件处理器失败 status={status}");
-                        _handlerProc = null;
-                        return false;
-                    }
-                }
-
-                var id = new EventHotKeyId { Signature = HotKeySignature, Id = 1 };
-                var reg = RegisterEventHotKey(keyCode, modifiers, id, GetApplicationEventTarget(), 0, out _hotKeyRef);
-                if (reg != 0 || _hotKeyRef == nint.Zero)
-                {
-                    DesktopLog.Write($"[mac] 注册全局快捷键失败 status={reg} combo={combo}");
-                    _hotKeyRef = nint.Zero;
-                    return false;
-                }
-
-                _currentCombo = combo;
-                DesktopLog.Write($"[mac] 已注册全局快捷键 combo={combo}（Carbon，免辅助功能权限）");
-                return true;
+                try { UnregisterEventHotKey(hotKeyRef); } catch { /* 注销失败无所谓：进程退出时系统自己会收 */ }
+                HotKeyRefs.Remove(comboId);
             }
-            catch (Exception ex)
-            {
-                DesktopLog.Write($"[mac] 注册全局快捷键异常: {ex.GetType().Name}: {ex.Message}");
-                _hotKeyRef = nint.Zero;
-                return false;
-            }
+
+            Combos.Remove(comboId);
         }
     }
 
-    /// <summary>注销当前注册的快捷键。</summary>
+    /// <summary>注销当前注册的快捷键（全部）。</summary>
     public static void Unregister()
     {
         lock (Gate)
         {
-            if (_hotKeyRef != nint.Zero)
+            foreach (var hotKeyRef in HotKeyRefs.Values)
             {
-                try { UnregisterEventHotKey(_hotKeyRef); } catch { /* 注销失败无所谓：进程退出时系统自己会收 */ }
-                _hotKeyRef = nint.Zero;
+                try { UnregisterEventHotKey(hotKeyRef); } catch { /* 同上 */ }
             }
+
+            HotKeyRefs.Clear();
+            Combos.Clear();
 
             if (_handlerRef != nint.Zero)
             {
@@ -177,7 +249,6 @@ internal static class MacOsCarbonHotkey
             }
 
             _handlerProc = null;
-            _currentCombo = "";
         }
     }
 
@@ -185,11 +256,34 @@ internal static class MacOsCarbonHotkey
     {
         try
         {
-            var combo = CurrentCombo;
-            if (string.IsNullOrEmpty(combo)) return 0;
+            var id = default(EventHotKeyId);
+            uint actualType = 0, actualSize = 0;
+            var status = GetEventParameter(
+                evt, ParamDirectObject, TypeEventHotKeyId, out actualType,
+                (uint)Marshal.SizeOf<EventHotKeyId>(), out actualSize, ref id);
+            if (status != 0) return 0;
+
+            var comboId = (int)id.Id;
+            string combo;
+            lock (Gate)
+            {
+                if (!Combos.TryGetValue(comboId, out combo!)) return 0;
+            }
 
             // Carbon 回调跑在主线程的事件循环上，界面动作一律 Post 回 UI 线程再做。
-            Dispatcher.UIThread.Post(() => Pressed?.Invoke(combo));
+            Dispatcher.UIThread.Post(() =>
+            {
+                try
+                {
+                    // 旧接口只认「桌面组件快捷键」那个组合号，别让别的快捷键误触发它。
+                    if (comboId == LegacyComboId) Pressed?.Invoke(combo);
+                    ComboPressed?.Invoke(comboId);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"[mac] 热键回调异常: {ex.Message}");
+                }
+            });
         }
         catch (Exception ex)
         {
@@ -209,9 +303,6 @@ internal static class MacOsCarbonHotkey
         if (string.IsNullOrWhiteSpace(combo)) return false;
 
         var parts = combo.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (parts.Length == 0) return false;
-
-        // 注意：kVK_A = 0x00，键码 0 是合法值，不能用 keyCode != 0 判断「有没有找到键」。
         var keyFound = false;
 
         foreach (var part in parts)
@@ -220,7 +311,7 @@ internal static class MacOsCarbonHotkey
             {
                 case "cmd":
                 case "command":
-                case "super":
+                case "meta":
                 case "win":
                     modifiers |= CarbonCommand;
                     continue;
@@ -244,6 +335,18 @@ internal static class MacOsCarbonHotkey
 
         // 光按修饰键没有意义
         return keyFound && modifiers != 0;
+    }
+
+    /// <summary>把 (修饰键掩码, 键码) 拼成给人看的组合串。</summary>
+    private static string DescribeCombo(uint modifiers, uint keyCode)
+    {
+        var parts = new List<string>();
+        if ((modifiers & CarbonControl) != 0) parts.Add("Ctrl");
+        if ((modifiers & CarbonOption) != 0) parts.Add("Alt");
+        if ((modifiers & CarbonShift) != 0) parts.Add("Shift");
+        if ((modifiers & CarbonCommand) != 0) parts.Add("Cmd");
+        parts.Add(keyCode.ToString("X2"));
+        return string.Join("+", parts);
     }
 
     /// <summary>

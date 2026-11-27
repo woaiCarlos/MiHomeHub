@@ -11,20 +11,29 @@ using MiHomeHub.Models;
 namespace MiHomeHub.Services.MacOS;
 
 /// <summary>
-/// macOS 全局快捷键：CGEventTap（HID 层）+ CoreFoundation run loop。
+/// macOS 全局快捷键：<b>Carbon RegisterEventHotKey（触发）</b> + CGEventTap（仅录制）。
 ///
-/// Windows 那边是 WH_KEYBOARD_LL 低层钩子，macOS 没有等价物：
-/// 唯一能「全局看见并吞掉」按键的办法就是 CGEventTap——把 tap 挂到 HID 层，
-/// 回调里返回 NULL 就等于把这次按键吃掉（前台程序再也收不到）。
+/// Windows 那边是 WH_KEYBOARD_LL 低层钩子，macOS 没有等价物。能「全局触发」的免授权方案只有
+/// Carbon 的系统热键注册（<see cref="MacOsCarbonHotkey"/>），它一条一条注册，
+/// 支持同时挂多条绑定，和 Windows 版「一条组合对应一组设备」的行为对齐。
 ///
-/// 代价：
-/// 1. 需要「系统设置 → 隐私与安全性 → 辅助功能」授权。没授权时 tap 建不出来或收不到事件，
-///    这里统一降级成 Available=false，界面据此提示用户去开权限，不崩、不静默失效。
-/// 2. tap 的回调跑在自己的 run loop 线程上，所有对外动作一律 Post 回 UI 线程再做。
+/// <para>
+/// 为什么不用 CGEventTap 触发：它挂在 HID 层，必须在「系统设置 → 隐私与安全性 → 辅助功能」
+/// 里给程序授权，而本项目是自签（ad-hoc）分发，每次重编译签名都会变 → 系统当成另一个应用 →
+/// 授权被重置 → 用户还得再点一次；授权没给到时 tap 建不出来，绑定就静默失灵，
+/// 界面还会一直显示「未监听」。Carbon 不需要任何授权，注册完就能用。
+/// </para>
 ///
+/// <para>
+/// CGEventTap 仍然留着，但只用来「录制」组合键：录制时用户按的键可能在别的窗口里。
+/// 没有辅助功能权限时退回窗口内录制（HotkeyEditorWindow 的 KeyDown 兜底）。
+/// </para>
+///
+/// <para>
 /// 键位对齐：绑定里存的是 Win32 虚拟键码（Ctrl/Alt/Shift/Win + 主键），这套数据是跨平台共用的，
-/// 所以这里把 macOS 的 virtual keycode（Carbon 的 kVK_*）翻译成 Win32 虚拟键码再比对，
+/// 注册 Carbon 热键时要换成 Carbon 的 kVK_* 键码（见 <see cref="MacOsKeyCodeMap"/>），
 /// 修饰键也是同一套：Command↔Win、Option↔Alt、Control↔Ctrl、Shift↔Shift。
+/// </para>
 /// </summary>
 internal sealed class MacOsHotkeyService : IHotkeyBackend
 {
@@ -85,19 +94,54 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
     private volatile bool _tapEnabled;
 
     /// <summary>
-    /// 界面空闲后请求装过 tap 之后才算数：用户随后在设置里开关设备级热键时能马上补装，
-    /// 而启动那几秒不装（跟 Windows 那边一样，等 UI 闲下来再装）。
+    /// Carbon 全局热键通道是否就绪（事件处理器装上了）。
+    /// 这是 macOS 上「全局快捷键能不能用」的真实判据：不需要任何权限。
     /// </summary>
-    private bool _hookInstallRequested;
+    private volatile bool _carbonChannelReady;
+
+    /// <summary>某条绑定在 Carbon 上的注册情况。</summary>
+    private sealed class CarbonRegistration
+    {
+        public int ComboId;
+        public uint KeyCode;
+        public uint Modifiers;
+    }
+
+    /// <summary>绑定 Id → Carbon 注册信息。</summary>
+    private readonly Dictionary<string, CarbonRegistration> _carbonRegistrations = new();
+
+    /// <summary>Carbon 组合号 → 绑定：按下时据此分发。</summary>
+    private readonly Dictionary<int, HotkeyBinding> _carbonBindings = new();
+
+    /// <summary>下一个可用的 Carbon 组合号。</summary>
+    private int _nextCarbonId = 1000;
+
+    /// <summary>最近一次注册失败的原因：界面据此提示（macOS 上最常见是组合被别的程序占用）。</summary>
+    private string? _lastRegistrationError;
 
     public MacOsHotkeyService()
     {
         // 委托必须被强引用住：交给原生后它自己不会帮我们保活
         _tapCallback = OnEvent;
+
+        // Carbon 热键按下：按组合号分发到对应的绑定
+        MacOsCarbonHotkey.ComboPressed += OnCarbonHotKey;
     }
 
-    /// <summary>tap 是否在监听：装不上（多半是缺辅助功能权限）时快捷键整体不可用，界面据此给提示。</summary>
-    public bool Available => _tapEnabled;
+    /// <summary>
+    /// 全局触发通道是否可用：Carbon 通道就绪即可（不需要辅助功能权限）。
+    /// 录制用的 tap 也算一条通道（它能吞键，但需要权限）。
+    /// </summary>
+    public bool Available => _carbonChannelReady || _tapEnabled;
+
+    /// <summary>最近一次注册失败的原因（没有失败时为 null）。</summary>
+    public string? LastRegistrationError
+    {
+        get
+        {
+            lock (Gate) return _lastRegistrationError;
+        }
+    }
 
     public bool Capturing
     {
@@ -113,33 +157,143 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
     }
 
     /// <summary>
-    /// 建立 CGEventTap 并起一条后台线程跑 run loop（幂等）。
-    /// tap 在这里同步建好，Available 才能立刻反映真实状态；run loop 晚几毫秒跑起来不影响。
+    /// 装好全局热键通道并把当前启用的绑定注册进去。
+    /// 通道走 Carbon（免授权），所以这里不需要「有绑定才装」——
+    /// 跟 Windows 那边「钩子一装上就一直待命」的行为一致，界面状态才准。
     /// </summary>
     public void InstallHook()
     {
+        EnsureCarbonChannel();
+        SyncCarbonHotkeys();
+
+        int registered;
+        lock (Gate) registered = _carbonRegistrations.Count;
+        DesktopLog.Write($"macOS 全局快捷键通道 → {(_carbonChannelReady ? "Carbon ready" : "failed")}，已注册 {registered} 条");
+    }
+
+    /// <summary>
+    /// 装 Carbon 事件处理器（幂等）。这是 macOS 上全局热键能不能用的开关。
+    /// </summary>
+    private bool EnsureCarbonChannel()
+    {
+        var ok = MacOsCarbonHotkey.EnsureHandler();
+        _carbonChannelReady = ok;
+        return ok;
+    }
+
+    /// <summary>
+    /// 把当前启用的绑定同步到 Carbon：新增的注册掉、删掉的注销掉、改了组合键的重注册。
+    /// 全局快捷键「新增后按了没反应」多半就是这里没跑，所以每次改绑定都必须调它。
+    /// </summary>
+    private void SyncCarbonHotkeys()
+    {
+        if (!EnsureCarbonChannel()) return;
+
+        List<HotkeyBinding> wanted;
         lock (Gate)
         {
-            _hookInstallRequested = true;
-            if (_tapEnabled) return;
+            wanted = _enabled
+                ? _bindings.Where(b => b.Enabled).ToList()
+                : new List<HotkeyBinding>();
+        }
 
-            // 没有可用的设备级热键就别装 tap：tap 需要辅助功能权限，
-            // 而且它自己那条 run loop 线程是常驻的，装了没用就是白占一个核。
-            // 注意：录制新组合键不受这条限制 —— 见 EnsureCaptureReady。
-            if (!_enabled || !HasEnabledBinding())
+        string? error = null;
+
+        // 1) 不该在的先注销（绑定被删 / 被停用 / 整体关闭）
+        List<string> staleIds;
+        lock (Gate)
+        {
+            staleIds = _carbonRegistrations.Keys
+                .Where(id => wanted.All(b => b.Id != id))
+                .ToList();
+        }
+
+        foreach (var id in staleIds)
+        {
+            int comboId;
+            lock (Gate)
             {
-                DesktopLog.Write("macOS hotkey tap skip（没有启用中的设备级热键绑定）");
-                return;
+                if (!_carbonRegistrations.TryGetValue(id, out var reg)) continue;
+                comboId = reg.ComboId;
+                _carbonRegistrations.Remove(id);
+                _carbonBindings.Remove(comboId);
             }
 
-            EnsureTap();
+            MacOsCarbonHotkey.Unregister(comboId);
         }
 
-        DesktopLog.Write($"macOS hotkey tap install → {(_tapEnabled ? "ok" : "failed")}");
-        if (_tapEnabled && !IsProcessTrusted())
+        // 2) 缺的补上、改了组合键的重注册
+        foreach (var binding in wanted)
         {
-            DesktopLog.Write("macOS hotkey tap 已建，但当前进程没有辅助功能权限，按键可能收不到");
+            if (!MacOsKeyCodeMap.TryCarbonKeyCode(binding.VirtualKey, out var keyCode))
+            {
+                error ??= $"快捷键 {HotkeyKeyMap.Describe((HotkeyModifier)binding.Modifiers, binding.VirtualKey)} 的按键在这台 Mac 上没有对应键码，注册失败";
+                continue;
+            }
+
+            var modifiers = MacOsKeyCodeMap.CarbonModifiers((HotkeyModifier)binding.Modifiers);
+            if (modifiers == 0)
+            {
+                error ??= $"快捷键 {HotkeyKeyMap.Describe((HotkeyModifier)binding.Modifiers, binding.VirtualKey)} 没有修饰键，macOS 不接受这种全局热键";
+                continue;
+            }
+
+            bool already;
+            lock (Gate)
+            {
+                already = _carbonRegistrations.TryGetValue(binding.Id, out var existing)
+                           && existing.KeyCode == keyCode
+                           && existing.Modifiers == modifiers;
+            }
+
+            if (already) continue;
+
+            // 组合键改过了：先把旧的注销
+            int oldComboId = 0;
+            lock (Gate)
+            {
+                if (_carbonRegistrations.TryGetValue(binding.Id, out var old))
+                {
+                    oldComboId = old.ComboId;
+                    _carbonRegistrations.Remove(binding.Id);
+                    _carbonBindings.Remove(old.ComboId);
+                }
+            }
+
+            if (oldComboId != 0) MacOsCarbonHotkey.Unregister(oldComboId);
+
+            int comboId;
+            lock (Gate) comboId = _nextCarbonId++;
+
+            if (!MacOsCarbonHotkey.TryRegister(comboId, keyCode, modifiers))
+            {
+                error ??= $"快捷键 {HotkeyKeyMap.Describe((HotkeyModifier)binding.Modifiers, binding.VirtualKey)} 注册失败：这个组合已被其它程序占用，换一个试试";
+                continue;
+            }
+
+            lock (Gate)
+            {
+                _carbonRegistrations[binding.Id] = new CarbonRegistration { ComboId = comboId, KeyCode = keyCode, Modifiers = modifiers };
+                _carbonBindings[comboId] = binding;
+            }
         }
+
+        lock (Gate) _lastRegistrationError = error;
+        if (error is not null) DesktopLog.Write($"macOS 全局快捷键注册失败: {error}");
+    }
+
+    /// <summary>Carbon 热键被按下：按组合号找到绑定再投递（投递在 UI 线程上）。</summary>
+    private void OnCarbonHotKey(int comboId)
+    {
+        HotkeyBinding? binding;
+        lock (Gate)
+        {
+            if (!_carbonBindings.TryGetValue(comboId, out binding)) return;
+        }
+
+        if (binding is null) return;
+        DesktopLog.Write($"macOS 快捷键触发 combo={HotkeyKeyMap.Describe((HotkeyModifier)binding.Modifiers, binding.VirtualKey)}");
+        Post(() => Triggered?.Invoke(binding));
     }
 
     /// <summary>
@@ -245,28 +399,24 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
 
     public void SetBindings(bool enabled, IEnumerable<HotkeyBinding> bindings)
     {
-        bool shouldInstall;
         lock (Gate)
         {
             _enabled = enabled;
             _bindings = new List<HotkeyBinding>(bindings);
-            // 用户在设置里刚打开设备级热键 → 这时补装 tap（启动期还没到 idle，先不装）
-            shouldInstall = _hookInstallRequested && !_tapEnabled && enabled && HasEnabledBinding();
         }
 
-        if (shouldInstall) InstallHook();
+        // 新增 / 删除 / 改组合键之后必须重新注册，否则新绑定的快捷键按了没反应。
+        SyncCarbonHotkeys();
     }
 
     public void SetEnabled(bool enabled)
     {
-        bool shouldInstall;
         lock (Gate)
         {
             _enabled = enabled;
-            shouldInstall = _hookInstallRequested && !_tapEnabled && enabled && HasEnabledBinding();
         }
 
-        if (shouldInstall) InstallHook();
+        SyncCarbonHotkeys();
     }
 
     /// <summary>当前有没有真正启用（Enabled）的绑定。</summary>
@@ -524,6 +674,8 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
             foreach (var binding in _bindings)
             {
                 if (!binding.Enabled) continue;
+                // Carbon 已经注册过的绑定由 Carbon 触发，这里跳过，避免同一次按键触发两遍。
+                if (_carbonRegistrations.ContainsKey(binding.Id)) continue;
                 if (binding.VirtualKey != VirtualKeyOf(keyCode)) continue;
                 if ((HotkeyModifier)binding.Modifiers != modifiers) continue;
                 return binding;
@@ -568,118 +720,8 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
     private static void Post(Action action) => Dispatcher.UIThread.Post(action, DispatcherPriority.Input);
 
     /// <summary>macOS virtual keycode（Carbon kVK_*）→ Win32 虚拟键码。</summary>
-    private static int VirtualKeyOf(int keyCode) => VirtualKeyByMacKeyCode.TryGetValue(keyCode, out var vk) ? vk : 0;
-
-    private static readonly Dictionary<int, int> VirtualKeyByMacKeyCode = new()
-    {
-        // 字母
-        [0x00] = 0x41, // A
-        [0x01] = 0x53, // S
-        [0x02] = 0x44, // D
-        [0x03] = 0x46, // F
-        [0x04] = 0x48, // H
-        [0x05] = 0x47, // G
-        [0x06] = 0x5A, // Z
-        [0x07] = 0x58, // X
-        [0x08] = 0x43, // C
-        [0x09] = 0x56, // V
-        [0x0B] = 0x42, // B
-        [0x0C] = 0x51, // Q
-        [0x0D] = 0x57, // W
-        [0x0E] = 0x45, // E
-        [0x0F] = 0x52, // R
-        [0x10] = 0x59, // Y
-        [0x11] = 0x54, // T
-        [0x1F] = 0x4F, // O
-        [0x20] = 0x55, // U
-        [0x22] = 0x49, // I
-        [0x23] = 0x50, // P
-        [0x25] = 0x4C, // L
-        [0x26] = 0x4A, // J
-        [0x28] = 0x4B, // K
-        [0x2D] = 0x4E, // N
-        [0x2E] = 0x4D, // M
-        // 数字
-        [0x12] = 0x31, // 1
-        [0x13] = 0x32, // 2
-        [0x14] = 0x33, // 3
-        [0x15] = 0x34, // 4
-        [0x16] = 0x36, // 6
-        [0x17] = 0x35, // 5
-        [0x19] = 0x39, // 9
-        [0x1A] = 0x37, // 7
-        [0x1C] = 0x38, // 8
-        [0x1D] = 0x30, // 0
-        // 符号
-        [0x18] = 0xBB, // =
-        [0x1B] = 0xBD, // -
-        [0x1E] = 0xDD, // ]
-        [0x21] = 0xDB, // [
-        [0x27] = 0xDE, // '
-        [0x29] = 0xBA, // ;
-        [0x2A] = 0xDC, // \
-        [0x2B] = 0xBC, // ,
-        [0x2C] = 0xBF, // /
-        [0x2F] = 0xBE, // .
-        [0x32] = 0xC0, // `
-        // 控制键
-        [0x24] = 0x0D, // Return
-        [0x30] = 0x09, // Tab
-        [0x31] = 0x20, // Space
-        [0x33] = 0x08, // Delete（退格）
-        [0x35] = 0x1B, // Escape
-        [0x39] = 0x14, // CapsLock
-        [0x72] = 0x2D, // Help（Insert）
-        [0x73] = 0x24, // Home
-        [0x74] = 0x21, // PageUp
-        [0x75] = 0x2E, // Forward Delete
-        [0x77] = 0x23, // End
-        [0x79] = 0x22, // PageDown
-        // 方向键
-        [0x7B] = 0x25, // ←
-        [0x7C] = 0x27, // →
-        [0x7D] = 0x28, // ↓
-        [0x7E] = 0x26, // ↑
-        // 功能键
-        [0x7A] = 0x70, // F1
-        [0x78] = 0x71, // F2
-        [0x63] = 0x72, // F3
-        [0x76] = 0x73, // F4
-        [0x60] = 0x74, // F5
-        [0x61] = 0x75, // F6
-        [0x62] = 0x76, // F7
-        [0x64] = 0x77, // F8
-        [0x65] = 0x78, // F9
-        [0x6D] = 0x79, // F10
-        [0x67] = 0x7A, // F11
-        [0x6F] = 0x7B, // F12
-        [0x69] = 0x7C, // F13
-        [0x6B] = 0x7D, // F14
-        [0x71] = 0x7E, // F15
-        [0x6A] = 0x7F, // F16
-        [0x40] = 0x80, // F17
-        [0x4F] = 0x81, // F18
-        [0x50] = 0x82, // F19
-        [0x5A] = 0x83, // F20
-        // 修饰键（作为主键时也能对上 Win32 的左右修饰键码）
-        [0x36] = 0x5C, // 右 Command
-        [0x37] = 0x5B, // 左 Command
-        [0x38] = 0x10, // 左 Shift
-        [0x3C] = 0xA1, // 右 Shift
-        [0x3A] = 0x12, // 左 Option
-        [0x3D] = 0xA5, // 右 Option
-        [0x3B] = 0x11, // 左 Control
-        [0x3E] = 0xA3, // 右 Control
-        // 小键盘
-        [0x52] = 0x60, [0x53] = 0x61, [0x54] = 0x62, [0x55] = 0x63, [0x56] = 0x64,
-        [0x57] = 0x65, [0x58] = 0x66, [0x59] = 0x67, [0x5B] = 0x68, [0x5C] = 0x69,
-        [0x41] = 0x6E, // 小键盘 .
-        [0x43] = 0x6A, // 小键盘 *
-        [0x45] = 0x6B, // 小键盘 +
-        [0x4B] = 0x6F, // 小键盘 /
-        [0x4E] = 0x6D, // 小键盘 -
-        [0x4C] = 0x0D  // 小键盘 Enter
-    };
+    private static int VirtualKeyOf(int keyCode)
+        => MacOsKeyCodeMap.TryWin32VirtualKey((uint)keyCode, out var vk) ? vk : 0;
 
     // ===== CoreGraphics / CoreFoundation =====
 

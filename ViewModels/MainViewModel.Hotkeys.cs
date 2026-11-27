@@ -128,7 +128,18 @@ public partial class MainViewModel : ObservableObject
     public void SyncHotkeyHookState()
     {
         HotkeyHookAvailable = GlobalHotkeyService.Available;
-        DesktopLog.Write($"hotkey hook ready={HotkeyHookAvailable}");
+        DesktopLog.Write($"hotkey hook ready={HotkeyHookAvailable} error={GlobalHotkeyService.LastRegistrationError ?? "-"}");
+    }
+
+    /// <summary>
+    /// 注册失败时把原因摆到界面上（macOS 上最常见是组合已被别的程序占用）。
+    /// 保存动作会清掉编辑弹窗里的提示，所以这条要放在保存之后再说。
+    /// </summary>
+    private void ReportHotkeyRegistrationError()
+    {
+        var error = GlobalHotkeyService.LastRegistrationError;
+        if (string.IsNullOrEmpty(error)) return;
+        ShowHint(error, true);
     }
 
     // ===== 页内交互 =====
@@ -216,6 +227,8 @@ public partial class MainViewModel : ObservableObject
     private void CancelHotkeyEditor()
     {
         ResetHotkeyEditor();
+        // 注册失败的原因要在 ResetHotkeyEditor 清掉提示之后再说，否则会被清掉
+        ReportHotkeyRegistrationError();
         CloseHotkeyEditorRequested?.Invoke();
     }
 
@@ -536,6 +549,9 @@ public partial class MainViewModel : ObservableObject
 
         ResetHotkeyEditor();
         CloseHotkeyEditorRequested?.Invoke();
+
+        // 注册失败的原因要在 ResetHotkeyEditor 清掉提示之后再说，否则会被清掉
+        ReportHotkeyRegistrationError();
     }
 
     /// <summary>删除要二次确认：第一次只把这张卡片切成「确认删除」，3 秒内再点才真删。</summary>
@@ -558,6 +574,7 @@ public partial class MainViewModel : ObservableObject
         PersistHotkeys();
         RebuildHotkeyItems();
         Log($"已删除全局快捷键 {item.ComboText}（{StepsLabel(b.Steps)}）");
+        ReportHotkeyRegistrationError();
     }
 
     [RelayCommand]
@@ -568,6 +585,7 @@ public partial class MainViewModel : ObservableObject
         item.Binding.Enabled = item.IsEnabled;
         PersistHotkeys();
         Log($"快捷键 {item.ComboText} 已{(item.IsEnabled ? "启用" : "停用")}");
+        ReportHotkeyRegistrationError();
     }
 
     /// <summary>同组合键只允许一条；编辑时排除自己。</summary>
@@ -581,6 +599,10 @@ public partial class MainViewModel : ObservableObject
     {
         GlobalHotkeyService.SetBindings(HotkeysEnabled, _hotkeyBindings);
         HotkeyStore.Save(HotkeysEnabled, _hotkeyBindings);
+
+        // 下发完立刻按真实状态刷新界面：否则「保存成功」之后状态点还停在旧值，
+        // 看起来就是「配好了却显示未监听」。
+        SyncHotkeyHookState();
     }
 
     private void ShowHint(string message, bool isError)

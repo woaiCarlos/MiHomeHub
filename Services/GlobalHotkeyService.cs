@@ -32,6 +32,12 @@ internal interface IHotkeyBackend
     /// <summary>钩子/tap 是否装上：装不上时快捷键整体不可用，界面据此给提示。</summary>
     bool Available { get; }
 
+    /// <summary>
+    /// 最近一次注册失败的原因：macOS 上组合被别的程序占用时最常见，界面据此提示用户换组合。
+    /// 没有失败时为 null。
+    /// </summary>
+    string? LastRegistrationError { get; }
+
     /// <summary>是否正在录制组合键。</summary>
     bool Capturing { get; }
 
@@ -53,7 +59,7 @@ internal interface IHotkeyBackend
 /// 全局快捷键门面：按平台分派。
 ///
 /// Windows：低层键盘钩子（WH_KEYBOARD_LL），常驻 UI 线程，命中绑定后把动作 Post 回 UI 线程执行。
-/// macOS：  CGEventTap，挂在 HID 层，由独立线程跑 run loop，回调同样 Post 回 UI 线程。
+/// macOS：  Carbon 系统热键（触发，免辅助功能权限）+ CGEventTap（录制），回调同样 Post 回 UI 线程。
 ///
 /// 门面只负责转发：真正的按键处理在各自的后端里，
 /// 钩子/tap 回调里只做「取键 + 比对修饰键」这一件事，绝不发网络请求、绝不碰控件。
@@ -84,6 +90,9 @@ internal static class GlobalHotkeyService
 
     /// <summary>钩子/tap 是否装上：装不上时快捷键整体不可用，界面据此给提示。</summary>
     public static bool Available => Backend.Available;
+
+    /// <summary>最近一次注册失败的原因（没有失败时为 null）。</summary>
+    public static string? LastRegistrationError => Backend.LastRegistrationError;
 
     public static bool Capturing => Backend.Capturing;
 
@@ -173,6 +182,9 @@ internal sealed class WindowsHotkeyBackend : IHotkeyBackend
 
     /// <summary>钩子是否装上：装不上时快捷键整体不可用，界面据此给提示。</summary>
     public bool Available => _hook != nint.Zero;
+
+    /// <summary>Windows 这边是低层钩子，绑定不靠注册，不会出现「组合被占用」这种失败。</summary>
+    public string? LastRegistrationError => null;
 
     public bool Capturing => _capturing;
 
