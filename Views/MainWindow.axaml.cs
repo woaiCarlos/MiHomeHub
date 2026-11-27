@@ -551,9 +551,17 @@ public partial class MainWindow : CustomWindow
     private void OnCloseClick(object? sender, RoutedEventArgs e) => Close();
 
     // ---------- macOS 红绿灯 ----------
-    // 红：关掉窗口但应用继续活着（原生 mac 的语义）。走正常的 Close 流程，
-    // 于是「关闭时收进托盘」这个设置仍然生效：默认关窗后驻留在菜单栏。
-    private void OnMacCloseClick(object? sender, RoutedEventArgs e) => Close();
+    // 红：把窗口收起来但应用继续活着（原生 mac 的语义：点红点只是关掉这一扇窗，
+    // 菜单栏图标还在，程序不退出）。这里直接 Hide + 停轮询，不走 Close：
+    // Close 会触发 OnClosing 的「关闭时收进托盘」分支，行为取决于那个设置；
+    // 而原生红点就是「隐藏这一扇窗」，与设置无关。
+    private void OnMacCloseClick(object? sender, RoutedEventArgs e)
+    {
+        Hide();
+        Vm?.PausePolling();
+        RequestReleasedContentTrim();
+        ScheduleGpuResourceRelease();
+    }
 
     // 黄：最小化到 Dock。macOS 上 WindowState=Minimized 会真的把 NSWindow
     // 收进 Dock（原生 miniaturize），点 Dock 图标能还原。

@@ -31,6 +31,7 @@ public static class DesktopGroupStore
             if (string.IsNullOrWhiteSpace(text)) return new DesktopLayout();
             var layout = JsonSerializer.Deserialize<DesktopLayout>(text, Options) ?? new DesktopLayout();
             MigrateDensity(layout);
+            if (MigratePlacement(layout)) Save(layout);   // 搬过的落位要落盘，否则下次启动又搬一遍
             return layout;
         }
         catch
@@ -81,6 +82,63 @@ public static class DesktopGroupStore
 
     /// <summary>当前外观迁移版本，语义变档时 +1（见 <see cref="MigrateDensity"/>）。</summary>
     private const int CurrentAppearanceVersion = 2;
+
+    /// <summary>当前落位迁移版本（见 <see cref="MigratePlacement"/>）。</summary>
+    private const int CurrentPlacementVersion = 1;
+
+    /// <summary>
+    /// 落位迁移：把「自动摆位」的两个分区（媒体 / 空调）搬回主屏。
+    /// <para>
+    /// 老版本的默认落位取的是「虚拟桌面并集」的右上角 —— 多屏时那就是第二屏的边角，
+    /// 甚至有一半露在屏幕外（用户反馈：分区跑到第二屏、贴边还超出屏幕）。
+    /// 现在默认落位改用主屏工作区，于是老坐标要一次性搬回来。
+    /// 只动这两个自动摆位的分区：设备分区是用户自己拖的，不动。
+    /// </para>
+    /// </summary>
+    /// <returns>有分区被搬动时返回 true（调用方要落盘）。</returns>
+    private static bool MigratePlacement(DesktopLayout layout)
+    {
+        if (layout.PlacementVersion >= CurrentPlacementVersion) return false;
+        layout.PlacementVersion = CurrentPlacementVersion;
+
+        var monitor = MonitorLayout.Fallback();
+        if (monitor == null) return false;
+        var m = monitor.Value;
+        var area = m.WorkArea;
+        const double margin = 24;
+        var moved = false;
+
+        double? belowMedia = null;
+        foreach (var g in layout.Groups)
+        {
+            if (!g.IsMedia && !g.IsAc) continue;
+            var w = g.Width > 0 ? g.Width : DesktopGroupModel.DefaultWidth;
+
+            // 已经落在主屏工作区里就不动（用户可能自己挪过）
+            var onPrimary = g.X + w > area.X && g.X < area.Right && g.Y >= area.Y && g.Y < area.Bottom;
+            if (onPrimary)
+            {
+                if (g.IsMedia) belowMedia = g.Y + 156;
+                continue;
+            }
+
+            if (g.IsMedia)
+            {
+                g.X = Math.Round(area.Right - w - margin);
+                g.Y = Math.Round(area.Y + margin);
+                belowMedia = g.Y + 156;
+            }
+            else
+            {
+                g.X = Math.Round(area.Right - w - margin);
+                g.Y = Math.Round(belowMedia ?? area.Y + margin);
+            }
+            g.ScreenSig = m.Signature;
+            moved = true;
+        }
+
+        return moved;
+    }
 
     public static void Save(DesktopLayout layout)
     {

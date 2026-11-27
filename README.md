@@ -316,10 +316,17 @@ bash build/macos/package-macos.sh \
 - **开机自启**：Windows 版写注册表 Run 键，macOS 版写 `~/Library/LaunchAgents/com.mihomehub.app.plist`
   （`Services/MacOS/MacOsLaunchAgent.cs`），在「系统设置 → 通用 → 登录项」里能看到。
 - **标题栏按钮**：Windows 版右上角是方块「最小化 / 最大化 / 关闭」；macOS 版按原生习惯换成左上角
-  红黄绿三个圆点（红＝关窗但应用继续驻留托盘，黄＝最小化到 Dock、点 Dock 图标可还原，
+  红黄绿三个圆点（红＝**隐藏这一扇主窗口**、应用继续驻留菜单栏，黄＝最小化到 Dock，
   绿＝铺满工作区）。**macOS 上没有真全屏**：Avalonia 的 macOS 后端在 `WindowState.FullScreen`
   下只改状态位、不改窗口尺寸，原生 `toggleFullScreen:` 对自绘无边框窗口也不生效，
   所以绿键做的是「铺满工作区」而不是系统全屏。
+  红点只隐藏窗口、不退出程序（与「关闭时收进托盘」的设置无关），要在 macOS 上真正退出
+  用菜单栏图标里的「退出」或 ⌘Q。
+- **点 Dock 图标唤回窗口**：macOS 没有「点任务栏还原」这套机制。Avalonia 把系统的 reopen 事件
+  转成 lifetime 的 `Activated(ActivationKind.Reopen)`，应用接住这个事件后调原生
+  `deminiaturize:` 再显示并激活（`App.axaml.cs` 的 `RestoreMainWindow` +
+  `Services/MacOS/MacOsWindowInterop.cs`）。少了这一步，最小化后的窗口点 Dock 图标会没反应
+  （窗口最小化时 `IsVisible` 仍是 true，靠「前台上升沿」那条看门狗是看不见它的）。
 - **窗口边缘缩放**：Windows 用 `WM_NCHITTEST` 让系统做边缘命中；macOS 没有这套消息，
   改由 `Controls/CustomWindow.cs` 自己按指针事件判定卡片边缘（阴影留白 34 DIP 内的 8 DIP 带宽）
   并计算新尺寸与位置。最小化时 macOS 侧保留主界面树（Windows 侧会卸下内容省内存），
@@ -335,6 +342,15 @@ bash build/macos/package-macos.sh \
   直接改 `NSWindow.level`（不设 Avalonia 的 `Topmost`，否则会被 Avalonia 覆盖回去）。
   卡片圆角靠 Avalonia 自己裁剪，原生窗口背景同时设成 clear + 非不透明（`MakeTransparent`），
   否则窗口矩形会露出一圈黑边。
+- **桌面卡片怎么拖**：macOS 上贴桌面的窗口不激活，指针事件还会时有时无，
+  自己按指针位移改窗口位置经常「推不动」。所以 macOS 侧改成交给 AppKit 原生拖窗
+  （`performDragWithEvent:`，`Views/DesktopGroupWindow.axaml.cs` 的 `BeginNativeDrag`），
+  跟的是系统光标，一定跟手；拖完再把新位置写回模型落盘。
+- **桌面卡片默认落在哪**：默认落位取**主屏**工作区的右上角（`Services/DesktopHost.cs`
+  的 `PrimaryTopRightSpot`）。早先取的是「所有屏幕拼起来的虚拟桌面」的右上角——
+  多屏时那就是第二屏的边角，卡片还会有一半露在屏幕外（用户反馈：分区跑到第二屏、
+  贴边还超出屏幕）。老配置里的落位会一次性搬回主屏
+  （`Services/DesktopGroupStore.cs` 的 `MigratePlacement`，靠 `PlacementVersion` 保证只搬一次）。
 - **卡片配色**：macOS 没有 Windows 那种系统级磨砂，窗口级 `AcrylicBlur` 会铺满整个窗口矩形
   （圆角处露黑、底色被压偏）。所以 macOS 侧统一用透明窗口 + 不透明卡片底色
   （`Services/DesktopPalette.cs` 里按不透明区间取色），观感接近 Windows 的玻璃卡。

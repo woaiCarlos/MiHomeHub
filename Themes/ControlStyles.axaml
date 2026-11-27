@@ -295,7 +295,7 @@
                     <Grid>
                         <Ellipse Name="Dot" Width="12" Height="12" Fill="#FF5F57"/>
                         <Path Name="Glyph" Width="8" Height="8" Stretch="Uniform"
-                              StrokeThickness="1.4" StrokeLineCap="Round" IsVisible="False"/>
+                              StrokeThickness="1.1" StrokeLineCap="Round" IsVisible="False"/>
                     </Grid>
                 </ControlTemplate>
             </Setter>
@@ -307,15 +307,15 @@
             <Setter Property="Fill" Value="#28C840"/>
         </Style>
         <Style Selector="Button.MacLight.close /template/ Path#Glyph">
-            <Setter Property="Data" Value="{StaticResource GeoClose}"/>
+            <Setter Property="Data" Value="{StaticResource MacGlyphClose}"/>
             <Setter Property="Stroke" Value="#7A0B00"/>
         </Style>
         <Style Selector="Button.MacLight.min /template/ Path#Glyph">
-            <Setter Property="Data" Value="{StaticResource GeoMin}"/>
+            <Setter Property="Data" Value="{StaticResource MacGlyphMin}"/>
             <Setter Property="Stroke" Value="#7A5200"/>
         </Style>
         <Style Selector="Button.MacLight.zoom /template/ Path#Glyph">
-            <Setter Property="Data" Value="{StaticResource GeoZoom}"/>
+            <Setter Property="Data" Value="{StaticResource MacGlyphZoom}"/>
             <Setter Property="Stroke" Value="#0B5A1E"/>
         </Style>
         <Style Selector="Button.MacLight:pointerover /template/ Path#Glyph">

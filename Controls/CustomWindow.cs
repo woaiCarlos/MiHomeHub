@@ -164,6 +164,8 @@ public class CustomWindow : Window
     private bool _macResizing;
     private MacResizeEdge _macEdge = MacResizeEdge.None;
     private Point _macPressPoint;          // 按下时的客户区坐标（DIP）
+    private PixelPoint _macPressCursor;    // 按下时的系统光标位置（屏幕逻辑点）
+    private bool _macHasPressCursor;       // 是否拿到了系统光标位置
     private PixelPoint _macResizeOrigin;   // 按下时的窗口原点（macOS 上是逻辑点）
     private PixelPoint _macAppliedOrigin;  // 上一次拖拽真正写进去的窗口原点
     private double _macResizeStartWidth;
@@ -186,6 +188,8 @@ public class CustomWindow : Window
         _macAppliedOrigin = Position;
         _macResizeStartWidth = Width;
         _macResizeStartHeight = Height;
+        // 系统光标位置：拖拽过程中窗口自己会移动，只有屏幕坐标的差值是稳的。
+        _macHasPressCursor = Services.MacOS.MacOsCursor.TryGet(out _macPressCursor);
         e.Pointer.Capture(this);
         e.Handled = true;
     }
@@ -196,10 +200,20 @@ public class CustomWindow : Window
 
         // 位移量不能直接取客户区坐标之差：拖左边 / 上边时窗口自己也在移动，
         // 客户区原点跟着走，指针的相对坐标会跟着反向漂移 —— 越拖越离谱（用户反馈「疯狂抖动」）。
-        // 指针在屏幕上的位置才是稳的：客户区差 + 窗口原点变化量 = 真实位移。
-        var current = e.GetPosition(this);
-        var dx = (current.X - _macPressPoint.X) + (_macAppliedOrigin.X - _macResizeOrigin.X);
-        var dy = (current.Y - _macPressPoint.Y) + (_macAppliedOrigin.Y - _macResizeOrigin.Y);
+        // 指针在屏幕上的位置才是稳的：系统光标之差就是这一次的真实位移。
+        double dx, dy;
+        if (_macHasPressCursor && Services.MacOS.MacOsCursor.TryGet(out var cursor))
+        {
+            dx = cursor.X - _macPressCursor.X;
+            dy = cursor.Y - _macPressCursor.Y;
+        }
+        else
+        {
+            // 拿不到系统光标（理论上不会发生）时的兜底：客户区差 + 窗口原点变化量。
+            var current = e.GetPosition(this);
+            dx = (current.X - _macPressPoint.X) + (_macAppliedOrigin.X - _macResizeOrigin.X);
+            dy = (current.Y - _macPressPoint.Y) + (_macAppliedOrigin.Y - _macResizeOrigin.Y);
+        }
 
         var minWidth = MinWidth > 0 ? MinWidth : 1;
         var minHeight = MinHeight > 0 ? MinHeight : 1;

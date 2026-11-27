@@ -81,6 +81,10 @@ internal static class MacOsWindowInterop
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     private static extern void objc_msgSend_bool(nint self, nint sel, byte arg);
 
+    /// <summary>返回 BOOL（1 字节）、不带参数的 objc 消息（isMiniaturized）。</summary>
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern byte objc_msgSend_bool0(nint self, nint sel);
+
     /// <summary>参数为对象指针的 objc 消息（setBackgroundColor:）。</summary>
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     private static extern void objc_msgSend_obj(nint self, nint sel, nint arg);
@@ -233,6 +237,59 @@ internal static class MacOsWindowInterop
         catch (Exception ex)
         {
             Debug.WriteLine($"[mac] setIgnoresMouseEvents 失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 原生最小化（收进 Dock）：<c>miniaturize:</c>。
+    /// </summary>
+    public static void Miniaturize(TopLevel top)
+    {
+        if (!TryGetNativeWindow(top, out var win)) return;
+        try
+        {
+            objc_msgSend_void(win, sel_registerName("miniaturize:"));
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[mac] miniaturize 失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 原生还原（从 Dock 展开）：<c>deminiaturize:</c>。
+    /// <para>
+    /// 为什么不能只靠 Avalonia 的 <c>WindowState = Normal</c>：窗口隐藏时
+    /// （托盘启动、点红点收起）后端不会把状态推给 NSWindow，用户点 Dock 图标时
+    /// 系统把 NSWindow 展开，Avalonia 那边却还记着 Minimized，
+    /// 于是「点了没反应 / 展开成空白」。这里直接对 NSWindow 发原生消息把两边对齐。
+    /// </para>
+    /// </summary>
+    public static void Deminiaturize(TopLevel top)
+    {
+        if (!TryGetNativeWindow(top, out var win)) return;
+        try
+        {
+            objc_msgSend_void(win, sel_registerName("deminiaturize:"));
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[mac] deminiaturize 失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>NSWindow 是否处于最小化（收在 Dock 里）。取不到窗口指针时返回 false。</summary>
+    public static bool IsMiniaturized(TopLevel top)
+    {
+        if (!TryGetNativeWindow(top, out var win)) return false;
+        try
+        {
+            return objc_msgSend_bool0(win, sel_registerName("isMiniaturized")) != 0;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[mac] isMiniaturized 失败: {ex.Message}");
+            return false;
         }
     }
 

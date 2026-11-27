@@ -505,7 +505,6 @@ public static class DesktopHost
         const double height = 260;
         const double margin = 24;
         var media = _layout.Groups.FirstOrDefault(g => g.IsMedia);
-        var (vx, vy, vw, _) = DesktopEmbed.VirtualScreen();
         double x, y;
         if (media != null)
         {
@@ -514,8 +513,9 @@ public static class DesktopHost
         }
         else
         {
-            x = vx + vw - width - margin;
-            y = vy + margin;
+            var spot = PrimaryTopRightSpot(width, height);
+            x = spot.X;
+            y = spot.Y;
         }
         for (var i = 0; i < 6; i++)
         {
@@ -532,6 +532,21 @@ public static class DesktopHost
             X = Math.Round(x),
             Y = Math.Round(y),
         };
+    }
+
+    /// <summary>
+    /// 分区默认落点：<b>主屏</b>工作区的右上角。
+    /// <para>
+    /// 原来取的是「虚拟桌面并集」的右上角 —— 多屏时那是第二屏的边角，
+    /// 一半卡片露在屏幕外（用户反馈：分区跑到第二屏、贴边还超出屏幕）。
+    /// </para>
+    /// </summary>
+    private static (double X, double Y) PrimaryTopRightSpot(double width, double height)
+    {
+        const double margin = 24;
+        var monitor = MonitorLayout.Fallback();
+        var area = monitor?.WorkArea ?? new PixelRect(0, 0, 1920, 1080);
+        return (area.Right - width - margin, area.Y + margin);
     }
 
     /// <summary>桌面菜单里的「关闭空调分区」：收掉窗口并记住不再自动放回。</summary>
@@ -571,17 +586,17 @@ public static class DesktopHost
         return vm;
     }
 
-    /// <summary>媒体分区默认落右上角，被占了就往左挪一列。</summary>
+    /// <summary>媒体分区默认落主屏右上角，被占了就往左挪一列。</summary>
     private static DesktopGroupModel NewMediaModel()
     {
         const double width = 300;
-        const double margin = 24;
-        var (vx, vy, vw, _) = DesktopEmbed.VirtualScreen();
-        var x = vx + vw - width - margin;
+        var spot = PrimaryTopRightSpot(width, 132);
+        var x = spot.X;
+        var y = spot.Y;
         for (var i = 0; i < 6; i++)
         {
             var taken = _layout.Groups.Any(g =>
-                Math.Abs(g.Y - (vy + margin)) < 80 && Math.Abs(g.X - x) < width);
+                Math.Abs(g.Y - y) < 80 && Math.Abs(g.X - x) < width);
             if (!taken) break;
             x -= width + 12;
         }
@@ -591,7 +606,7 @@ public static class DesktopHost
             Name = "媒体",
             Width = width,
             X = Math.Round(x),
-            Y = Math.Round(vy + margin),
+            Y = Math.Round(y),
         };
     }
 

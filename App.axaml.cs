@@ -109,6 +109,18 @@ public partial class App : Application
             if (OperatingSystem.IsMacOS())
                 StartMacActivationWatch(window);
 
+            // macOS：点 Dock 图标 = 系统发 reopen 事件（Avalonia 的 lifetime 把它转成
+            // Activated(ActivationKind.Reopen)）。窗口最小化后 IsVisible 仍是 true，
+            // 所以上面那条「前台上升沿」的看门狗看不见它，点了 Dock 没反应就是这个原因。
+            // 这里单独接住 reopen：原生 deminiaturize（窗口隐藏时后端不会推状态给 NSWindow）
+            // + 显示 + 激活。
+            if (OperatingSystem.IsMacOS() && desktop is IActivatableLifetime activatable)
+                activatable.Activated += (_, e) =>
+                {
+                    if (e.Kind != ActivationKind.Reopen) return;
+                    Dispatcher.UIThread.Post(() => RestoreMainWindow(window));
+                };
+
             // 全局低层输入钩子（鼠标双击桌面 / 全局快捷键）推迟到界面彻底空闲再装：
             // 钩子回调跑在本进程线程，系统会让每一次鼠标、按键都先等它返回；启动那几秒
             // UI 线程还在建窗口、贴桌面，钩子早挂一秒就等于整机输入卡一秒（用户感受就是
@@ -303,6 +315,33 @@ public partial class App : Application
         if (!main.IsVisible) main.Show();
         main.Activate();
         Services.DesktopLog.Write($"[showmain] after visible={main.IsVisible} opacity={main.Opacity}");
+    }
+
+    /// <summary>
+    /// 点 Dock 图标（macOS reopen）后把主窗口叫回来。
+    /// <para>
+    /// 比 <see cref="ShowMainWindow"/> 多一步：先对 NSWindow 发原生 <c>deminiaturize:</c>。
+    /// 窗口被收进 Dock 时 NSWindow 已经 miniaturize，而 Avalonia 的 WindowState 只有在后端
+    /// 收到对应通知时才会回落；窗口同时还处于隐藏态时这次回落压根不会发生，
+    /// 于是只改 WindowState 会出现「点了 Dock，窗口闪一下又缩回去」。
+    /// </para>
+    /// </summary>
+    private static void RestoreMainWindow(MainWindow main)
+    {
+        try
+        {
+            if (OperatingSystem.IsMacOS() && main.WindowState == WindowState.Minimized)
+            {
+                Services.MacOS.MacOsWindowInterop.Deminiaturize(main);
+                main.WindowState = WindowState.Normal;
+            }
+        }
+        catch (Exception ex)
+        {
+            Services.DesktopLog.Write($"[showmain] deminiaturize 失败: {ex.Message}");
+        }
+
+        ShowMainWindow(main);
     }
 
     private static void ToggleTheme(MainWindow main)

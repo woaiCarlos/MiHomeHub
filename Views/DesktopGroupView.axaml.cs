@@ -213,6 +213,26 @@ public partial class DesktopGroupView : UserControl
             return;
         }
 
+        // macOS：交给 AppKit 原生拖窗。贴桌面的窗不激活、指针事件还时有时无，
+        // 自己按位移改位置经常推不动；原生拖窗跟系统光标，一定跟手。
+        if (OperatingSystem.IsMacOS())
+        {
+            Host?.BeginNativeDrag(e);
+            if (Host?.NativeDragMoved == true)
+            {
+                // 拖过了：不算点击折叠
+                _moved = true;
+            }
+            else
+            {
+                // 没挪动 = 普通点击，直接走「点标题展开/收起」
+                HandleTitlePureClick();
+            }
+            _pressed = false;
+            e.Handled = true;
+            return;
+        }
+
         _pressOnName = IsPressOnTitleText(e);
         _pressPoint = e.GetPosition(this);
         _moved = false;
@@ -482,6 +502,17 @@ public partial class DesktopGroupView : UserControl
         _bodyPressed = true;
         _bodyMoved = false;
         _bodyPoint = e.GetPosition(this);
+
+        // macOS：同样交给原生拖窗（理由同标题栏）
+        if (OperatingSystem.IsMacOS())
+        {
+            Host?.BeginNativeDrag(e);
+            _bodyPressed = false;
+            _bodyMoved = true;
+            e.Handled = true;
+            return;
+        }
+
         e.Handled = true;
     }
 

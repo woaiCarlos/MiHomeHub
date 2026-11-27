@@ -7,6 +7,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using MiHomeHub.Services;
@@ -862,6 +863,41 @@ public partial class DesktopGroupWindow : Window
     // ================= 拖动 / 拉伸 =================
     // 坐标一律取系统光标（屏幕像素）：贴桌面窗拖动时指针相对窗口的位置不变，
     // 用窗口内坐标算位移会自己抵消掉，只有屏幕坐标才推得动。
+
+    /// <summary>
+    /// macOS：把拖动交给 AppKit 的原生拖窗（<c>performDragWithEvent:</c>）。
+    /// <para>
+    /// 自己按指针位移改 <c>Position</c> 的做法在贴桌面的窗上不稳：这类窗不激活、
+    /// 指针事件时有时无，一旦漏掉一次移动，窗口就停在原地像是拖不动。
+    /// 原生拖窗跟的是系统光标，一定跟手；拖完再把新位置写回模型。
+    /// </para>
+    /// </summary>
+    public void BeginNativeDrag(PointerPressedEventArgs e)
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        CursorPosition.TryGet(out var before);
+        try
+        {
+            BeginMoveDrag(e);
+        }
+        catch (Exception ex)
+        {
+            DesktopLog.Write($"[desktop] 原生拖窗失败: {ex.Message}");
+            return;
+        }
+
+        // 判断「这一下到底是拖了还是点了」：看光标有没有挪动（光标是地面真值，
+        // 不受 Avalonia 位置同步时序影响）。
+        CursorPosition.TryGet(out var after);
+        NativeDragMoved = Math.Abs(after.X - before.X) > 3 || Math.Abs(after.Y - before.Y) > 3;
+        if (!NativeDragMoved) return;
+
+        // 原生拖完 Avalonia 的 Position 要等后端同步一帧才准，延后一点再落盘。
+        DispatcherTimer.RunOnce(() => SavePosition(), TimeSpan.FromMilliseconds(120));
+    }
+
+    /// <summary>最近一次原生拖动是否真的挪动了窗口（区分「拖」与「点」）。</summary>
+    public bool NativeDragMoved { get; private set; }
 
     public void BeginDrag()
     {
