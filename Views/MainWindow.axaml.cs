@@ -100,7 +100,12 @@ public partial class MainWindow : CustomWindow
     {
         _allowExit = true;
         if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
             desktop.Shutdown();
+            // 兜底：万一某个窗口的关闭处理又把退出拦住了，进程也得真的结束，
+            // 否则用户在 Dock 里点「退出」看着像没反应，只能强杀。
+            DispatcherTimer.RunOnce(() => Environment.Exit(0), TimeSpan.FromMilliseconds(2500));
+        }
     }
 
     private void OnClosing(object? sender, WindowClosingEventArgs e)
@@ -112,6 +117,17 @@ public partial class MainWindow : CustomWindow
         Persist();
         if (_allowExit)
         {
+            _memoryTrimmersClosed = true;
+            StopAutomaticMemoryTrimmers();
+            _gpuReleaseTimer?.Stop();
+            return;
+        }
+        // 系统级的「退出」（macOS：Dock 图标右键 → 退出；也包括程序自己 Shutdown）走的是
+        // 程序化关闭，不该被「关窗收进托盘」这条用户交互规则拦下来：
+        // 拦下来等于应用拒绝退出，用户只能强杀进程。
+        if (e.IsProgrammatic)
+        {
+            _allowExit = true;
             _memoryTrimmersClosed = true;
             StopAutomaticMemoryTrimmers();
             _gpuReleaseTimer?.Stop();

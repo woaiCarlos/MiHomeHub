@@ -76,7 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           v="${{ steps.ver.outputs.version }}"
-          app="publish/release/$v/MiHomeHub.app"
+          app="publish/release/$v/${{ matrix.rid }}/MiHomeHub.app"
           test -d "$app"
           test -x "$app/Contents/MacOS/MiHomeHub"
           test -f "$app/Contents/Info.plist"
@@ -144,7 +144,7 @@ jobs:
         with:
           name: MiHomeHub-macOS-${{ steps.ver.outputs.version }}-${{ matrix.rid }}
           path: |
-            publish/release/${{ steps.ver.outputs.version }}/MiHomeHub.app
+            publish/release/${{ steps.ver.outputs.version }}/${{ matrix.rid }}/MiHomeHub.app
             publish/release/${{ steps.ver.outputs.version }}/MiHomeHub-Setup-${{ steps.ver.outputs.version }}-${{ matrix.rid }}.dmg
           if-no-files-found: error
           retention-days: 30

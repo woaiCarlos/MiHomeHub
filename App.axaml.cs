@@ -97,6 +97,12 @@ public partial class App : Application
             // 单实例：重复启动的进程会发信号过来，弹出主界面
             Services.SingleInstance.BeginWatch(() => ShowMainWindow(window));
 
+            // macOS：点 Dock 图标要把收进菜单栏的主界面叫回来。
+            // Windows 上点任务栏是系统管的（最小化会还原），macOS 没有对应机制：
+            // 应用被激活而主窗口是收起状态时，把它显示出来。
+            if (OperatingSystem.IsMacOS())
+                StartMacActivationWatch(window);
+
             // 全局低层输入钩子（鼠标双击桌面 / 全局快捷键）推迟到界面彻底空闲再装：
             // 钩子回调跑在本进程线程，系统会让每一次鼠标、按键都先等它返回；启动那几秒
             // UI 线程还在建窗口、贴桌面，钩子早挂一秒就等于整机输入卡一秒（用户感受就是
@@ -134,6 +140,38 @@ public partial class App : Application
         Services.DesktopDoubleClickHook.Install();
         Services.GlobalHotkeyService.InstallHook();
         if (window.DataContext is MainViewModel vm) vm.SyncHotkeyHookState();
+    }
+
+    /// <summary>托盘菜单打开的时刻：这段时间内不做「激活就弹窗」，免得用户点菜单时窗口自己冒出来。</summary>
+    private static DateTime _trayMenuOpenedAt = DateTime.MinValue;
+
+    /// <summary>
+    /// macOS：应用被激活（点 Dock 图标、切回本应用）时，把收进菜单栏的主界面叫回来。
+    /// Windows 上这一步由系统任务栏负责，macOS 没有等价物，只能自己盯前台应用变化。
+    /// </summary>
+    private static void StartMacActivationWatch(MainWindow window)
+    {
+        // 启动瞬间应用自己就是前台，别把这个当成「用户点了 Dock」
+        var wasFrontmost = true;
+        var startedAt = DateTime.UtcNow;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) };
+        timer.Tick += (_, _) =>
+        {
+            var frontmost = Services.MacOS.MacOsForeground.IsForegroundProcess();
+            var rising = frontmost && !wasFrontmost;
+            wasFrontmost = frontmost;
+            if (!rising) return;
+            // 启动后 5 秒内的首次激活是启动本身带起来的，不当作用户操作
+            if (DateTime.UtcNow - startedAt < TimeSpan.FromSeconds(5)) return;
+            // 刚点过托盘菜单：菜单交互也会让应用短暂上前台，这时不要弹窗
+            if (DateTime.UtcNow - _trayMenuOpenedAt < TimeSpan.FromSeconds(3)) return;
+            if (window.IsVisible) return;
+            // 最小化由系统还原（点 Dock 图标会自动 deminiaturize），这里只管「收起来」的状态
+            if (window.WindowState == WindowState.Minimized) return;
+            Services.DesktopLog.Write("macOS activation → show main window");
+            ShowMainWindow(window);
+        };
+        timer.Start();
     }
 
     private void SetupTray(MainWindow main, IClassicDesktopStyleApplicationLifetime desktop, bool silent)
@@ -206,6 +244,7 @@ public partial class App : Application
     private void OpenTrayMenu(MainWindow main)
     {
         if (_trayMenu is null) return;
+        _trayMenuOpenedAt = DateTime.UtcNow;
         // 按托盘图标的真实位置定位；图标记不到时退回鼠标位置（比如收在溢出区里）
         var cursor = TrayMenuWindow.CursorPosition();
         var anchor = _trayIcon?.IconRect() is { } rect
@@ -217,9 +256,12 @@ public partial class App : Application
 
     private static void ShowMainWindow(MainWindow main)
     {
+        Services.DesktopLog.Write(
+            $"[showmain] before visible={main.IsVisible} state={main.WindowState} opacity={main.Opacity} size={main.Width}x{main.Height} pos={main.Position}");
         if (main.WindowState == WindowState.Minimized) main.WindowState = WindowState.Normal;
         if (!main.IsVisible) main.Show();
         main.Activate();
+        Services.DesktopLog.Write($"[showmain] after visible={main.IsVisible} opacity={main.Opacity}");
     }
 
     private static void ToggleTheme(MainWindow main)

@@ -50,9 +50,21 @@ public partial class MainWindow
 
     public override void Show()
     {
-        if (!_deferInitialContent && !_presentingHiddenFrame && WindowState != WindowState.Minimized)
-            EnsureMainContent();
-        base.Show();
+        MiHomeHub.Services.DesktopLog.Write(
+            $"[show] enter defer={_deferInitialContent} hidden={_presentingHiddenFrame} state={WindowState} visible={IsVisible} opacity={Opacity} size={Width}x{Height}");
+        try
+        {
+            if (!_deferInitialContent && !_presentingHiddenFrame && WindowState != WindowState.Minimized)
+                EnsureMainContent();
+            base.Show();
+            MiHomeHub.Services.DesktopLog.Write(
+                $"[show] after base.Show() visible={IsVisible} opacity={Opacity} contentLoaded={IsMainContentLoaded} size={Width}x{Height} pos={Position}");
+        }
+        catch (Exception ex)
+        {
+            MiHomeHub.Services.DesktopLog.Write($"[show] EXCEPTION {ex.GetType().Name}: {ex.Message}");
+            throw;
+        }
     }
 
     internal void CompleteSilentStartup() => _deferInitialContent = false;
@@ -99,6 +111,7 @@ public partial class MainWindow
             WireNavSlider();
             WireRoomReorder();
             ApplyPlatformCaptionButtons();
+            MiHomeHub.Services.DesktopLog.Write("[content] main content tree built");
             Dispatcher.UIThread.Post(() =>
             {
                 if (!ReferenceEquals(_mainContentRoot, root) || Vm is not { } vm) return;
@@ -107,6 +120,11 @@ public partial class MainWindow
                 if (vm.IsVoiceOpen) { AlignVoicePanel(); VoicePanelView?.Animate(true); }
                 if (vm.IsMusicOpen) { AlignMusicPanel(); MusicPanelView?.Animate(true); }
             }, DispatcherPriority.Loaded);
+        }
+        catch (Exception ex)
+        {
+            MiHomeHub.Services.DesktopLog.Write($"[content] EXCEPTION {ex.GetType().Name}: {ex.Message}");
+            throw;
         }
         finally { _changingMainContent = false; }
     }

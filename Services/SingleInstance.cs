@@ -33,6 +33,9 @@ public static class SingleInstance
     private static DateTime _lastSignalWrite = DateTime.MinValue;
     private static readonly object SignalLock = new();
 
+    /// <summary>本进程启动时刻（类加载时取，尽量贴近进程真正的起点）。</summary>
+    private static readonly DateTime ProcessStartUtc = DateTime.UtcNow;
+
     /// <summary>抢占互斥体并备好「弹主界面」事件。返回 false 表示已有实例在跑。</summary>
     public static bool TryAcquire()
     {
@@ -91,6 +94,16 @@ public static class SingleInstance
                 _lastSignalWrite = write;
                 Dispatcher.UIThread.Post(onShowMain);
             }, null, 500, 500);
+
+            // 竞态兜底：第二个实例可能在我们装上监听器之前就写了信号文件
+            // （用户双击 app、第一个实例还在启动），那时定时器看不到变化，窗口就永远不弹。
+            // 这里补一刀：信号比本进程启动还新 = 有人在我们启动期间叫过我们 → 立刻弹主界面。
+            var pending = ReadSignalWrite();
+            if (pending > ProcessStartUtc)
+            {
+                DesktopLog.Write("single-instance: signal written during startup → show main window");
+                Dispatcher.UIThread.Post(onShowMain);
+            }
             return;
         }
 

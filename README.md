@@ -278,7 +278,7 @@ bash build/macos/package-macos.sh --rid osx-arm64    # Apple Silicon
 bash build/macos/package-macos.sh --rid osx-x64       # Intel
 ```
 
-产物在 `publish/release/<版本>/`：`MiHomeHub.app`、`MiHomeHub-Setup-<版本>-<rid>.dmg`、
+产物在 `publish/release/<版本>/`：`osx-arm64/MiHomeHub.app` 与 `osx-x64/MiHomeHub.app`（按架构分目录，避免互相覆盖）、`MiHomeHub-Setup-<版本>-<rid>.dmg`、
 `update-macos-<rid>.json`（更新清单）、`SHA256SUMS-macos-<rid>.txt`（校验和）。
 脚本说明见 [build/macos/README.md](build/macos/README.md)。
 

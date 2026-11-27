@@ -318,13 +318,17 @@ SUMS_PATH="$OUT_DIR/$SUMS_NAME"
 printf '%s  %s\n' "$DMG_SHA" "$DMG_NAME" > "$SUMS_PATH"
 
 # .app 也复制到输出目录（CI 里作为 Actions artifact 上传；Release 资产只挂 .dmg）
-rm -rf "$OUT_DIR/$APP_NAME.app"
-cp -R "$APP_DIR" "$OUT_DIR/$APP_NAME.app"
+# 按 RID 分目录：arm64 和 x64 的 .app 同名，放在同一个输出目录里会互相覆盖
+# （本机是 Apple Silicon 时，最后跑的那个 RID 决定用户拿到的架构）。
+APP_OUT_DIR="$OUT_DIR/$RID"
+mkdir -p "$APP_OUT_DIR"
+rm -rf "$APP_OUT_DIR/$APP_NAME.app"
+cp -R "$APP_DIR" "$APP_OUT_DIR/$APP_NAME.app"
 
 # ---------------------------------------------------------------- 汇总
 echo ""
 echo "产物："
-echo "  $OUT_DIR/$APP_NAME.app"
+echo "  $APP_OUT_DIR/$APP_NAME.app"
 echo "  $DMG_PATH"
 echo "  $MANIFEST_PATH"
 echo "  $SUMS_PATH"

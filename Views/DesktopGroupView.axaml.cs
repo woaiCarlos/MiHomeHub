@@ -402,14 +402,14 @@ public partial class DesktopGroupView : UserControl
         if (!CursorPosition.TryGet(out var pt)) return false;
 
         // macOS：没有 GetWindowRect —— 用宿主窗口的屏幕位置 + 客户区尺寸自己拼出矩形。
-        // Position 与 ClientSize*RenderScaling 都是物理像素，和光标坐标同一套坐标系。
+        // 单位统一按逻辑点（DIP）：macOS 上 Window.Position、ClientSize、CursorPosition 都是逻辑点，
+        // 再乘一次 RenderScaling 会把矩形放大一倍（Retina 屏上），光标判定就永远不准。
         if (OperatingSystem.IsMacOS())
         {
             // Position 是 Window 的属性（TopLevel 上没有），这里直接取宿主分区窗
             if (TopLevel.GetTopLevel(this) is not Window win) return false;
 
-            var scale = win.RenderScaling <= 0 ? 1 : win.RenderScaling;
-            var size = win.ClientSize * scale;
+            var size = win.ClientSize;
             var left = win.Position.X;
             var upper = win.Position.Y;
             return pt.X >= left && pt.X < left + (int)Math.Round(size.Width)
