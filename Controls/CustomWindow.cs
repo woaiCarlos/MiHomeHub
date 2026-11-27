@@ -61,8 +61,12 @@ public class CustomWindow : Window
     /// <summary>是否处于最大化（系统 WindowState.Maximized 或派生窗自己实现的铺满工作区）。</summary>
     public bool IsSurfaceMaximized => _surfaceMaximized || WindowState == WindowState.Maximized;
 
-    /// <summary>当前生效的圆角：最大化归零。</summary>
-    public double EffectiveCornerRadius => IsSurfaceMaximized ? 0d : SurfaceCornerRadius;
+    /// <summary>
+    /// 当前生效的圆角：最大化归零。
+    /// macOS 例外 —— 用户反馈「全屏后圆角没了变成直角」，mac 上铺满工作区时仍然保留圆角。
+    /// </summary>
+    public double EffectiveCornerRadius =>
+        IsSurfaceMaximized && !OperatingSystem.IsMacOS() ? 0d : SurfaceCornerRadius;
 
     /// <summary>
     /// 当前生效的留白：最大化归零。
@@ -196,7 +200,13 @@ public class CustomWindow : Window
 
     private void MacOnPointerMoved(object? sender, PointerEventArgs e)
     {
-        if (!_macResizing || _macEdge == MacResizeEdge.None) return;
+        if (!_macResizing || _macEdge == MacResizeEdge.None)
+        {
+            // 不在拖拽时也要跟手：指针压到窗口四边就该换成可拖动的光标
+            // （用户反馈「四边拖动的时候鼠标并没有变成可拖动样式」）。
+            UpdateMacEdgeCursor(e.GetPosition(this));
+            return;
+        }
 
         // 位移量不能直接取客户区坐标之差：拖左边 / 上边时窗口自己也在移动，
         // 客户区原点跟着走，指针的相对坐标会跟着反向漂移 —— 越拖越离谱（用户反馈「疯狂抖动」）。
@@ -256,6 +266,39 @@ public class CustomWindow : Window
         _macEdge = MacResizeEdge.None;
         e.Pointer.Capture(null);
         OnResizeInteractionChanged(false);
+    }
+
+    private StandardCursorType? _macEdgeCursorType;
+
+    /// <summary>
+    /// 按命中的边给出对应的缩放光标。macOS 没有 Win32 的 WM_SETCURSOR，
+    /// 指针形状得自己换，否则用户完全看不出「这里可以拖」。
+    /// </summary>
+    private void UpdateMacEdgeCursor(Point point)
+    {
+        var edge = MacResolveEdge(point);
+        StandardCursorType? wanted = edge switch
+        {
+            MacResizeEdge.Left or MacResizeEdge.Right => StandardCursorType.SizeWestEast,
+            MacResizeEdge.Top or MacResizeEdge.Bottom => StandardCursorType.SizeNorthSouth,
+            MacResizeEdge.TopLeft or MacResizeEdge.TopRight
+                or MacResizeEdge.BottomLeft or MacResizeEdge.BottomRight => StandardCursorType.SizeAll,
+            _ => null,
+        };
+
+        if (wanted is null)
+        {
+            if (_macEdgeCursorType is not null)
+            {
+                _macEdgeCursorType = null;
+                Cursor = null;
+            }
+            return;
+        }
+
+        if (_macEdgeCursorType == wanted.Value) return;
+        _macEdgeCursorType = wanted.Value;
+        Cursor = new Cursor(wanted.Value);
     }
 
     /// <summary>按留白 + 带宽判定指针落在哪条边；与 Windows 版 HitTest 的几何一致。</summary>

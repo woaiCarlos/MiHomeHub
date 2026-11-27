@@ -48,6 +48,18 @@ internal static class MacOsWindowInterop
     public const long DesktopIconWindowLevel = -2147483603;
 
     /// <summary>
+    /// 桌面卡片层：比访达桌面图标层（-2147483603）高一层，比普通应用窗口（0）低。
+    /// <para>
+    /// 用在「贴在桌面上」的卡片窗口：访达的桌面图标窗是<b>铺满整块屏幕</b>的，
+    /// 和卡片停在同一层时，谁在前取决于窗口创建顺序与激活顺序 ——
+    /// 主窗口一最小化，系统激活访达桌面，访达窗口就排到卡片前面，
+    /// 卡片随即变成「看得见但点不动」（用户反馈：主窗口缩小后悬浮组件无法点击和拖动）。
+    /// 高一层就彻底避开这个顺序问题，同时仍然低于普通应用窗口。
+    /// </para>
+    /// </summary>
+    public const long DesktopCardWindowLevel = -2147483602;
+
+    /// <summary>
     /// 浮层：<c>kCGFloatingWindowLevel</c>（= <c>NSWindowLevelForKey(.floating)</c>），
     /// 对应 Windows 的 HWND_TOPMOST（标题栏图钉态）。
     /// </summary>
@@ -182,6 +194,12 @@ internal static class MacOsWindowInterop
     /// 卡片才能真正收到点击与拖拽；又仍然低于普通应用窗口，不会盖住正在用的 App。
     /// </summary>
     public static void SetDesktopIconLevel(TopLevel top) => SetLevel(top, DesktopIconWindowLevel);
+
+    /// <summary>
+    /// 贴到「桌面卡片层」（比访达桌面图标层高一层）：卡片永远压在访达桌面窗之上，
+    /// 主窗口最小化、系统激活访达桌面时也不会把卡片盖住 → 卡片始终可点、可拖。
+    /// </summary>
+    public static void SetDesktopCardLevel(TopLevel top) => SetLevel(top, DesktopCardWindowLevel);
 
     /// <summary>
     /// 把原生窗口背景改成「透明 + 非不透明」。

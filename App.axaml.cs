@@ -114,7 +114,15 @@ public partial class App : Application
             // 所以上面那条「前台上升沿」的看门狗看不见它，点了 Dock 没反应就是这个原因。
             // 这里单独接住 reopen：原生 deminiaturize（窗口隐藏时后端不会推状态给 NSWindow）
             // + 显示 + 激活。
-            if (OperatingSystem.IsMacOS() && desktop is IActivatableLifetime activatable)
+            //
+            // 注意：ClassicDesktopStyleApplicationLifetime 并不实现 IActivatableLifetime
+            // （反射实测：它的接口只有 IClassicDesktopStyleApplicationLifetime /
+            // IControlledApplicationLifetime / IApplicationLifetime / IDisposable），
+            // 所以 `desktop is IActivatableLifetime` 永远是 false，订阅从未发生 —— 这就是
+            // 「点 Dock 没反应」的真正原因。承载事件的是 Avalonia.Native 的
+            // MacOSActivatableLifetime，要通过 Application.TryGetFeature 拿。
+            if (OperatingSystem.IsMacOS()
+                && Avalonia.Application.Current?.TryGetFeature(typeof(IActivatableLifetime)) is IActivatableLifetime activatable)
                 activatable.Activated += (_, e) =>
                 {
                     if (e.Kind != ActivationKind.Reopen) return;
@@ -213,14 +221,35 @@ public partial class App : Application
             var frontmost = Services.MacOS.MacOsForeground.IsForegroundProcess();
             var rising = frontmost && !wasFrontmost;
             wasFrontmost = frontmost;
+
+            // 最小化这一档每拍都对一次账，不等「前台上升沿」：
+            // 窗口最小化时应用本来就在前台，用户再点 Dock 图标不会产生上升沿，
+            // 只等上升沿就永远等不到那次「点 Dock 唤回」。
+            // 判据是原生窗口的状态：AppKit 点 Dock 时会自己 deminiaturize，
+            // 而 Avalonia 的 WindowState 可能还停在 Minimized，两边对不上就恢复不了。
+            if (window.WindowState == WindowState.Minimized)
+            {
+                try
+                {
+                    if (Services.MacOS.MacOsWindowInterop.IsMiniaturized(window)) return;
+                    window.WindowState = WindowState.Normal;
+                    if (!window.IsVisible) window.Show();
+                    window.Activate();
+                    Services.DesktopLog.Write("macOS activation → 原生窗口已还原，对齐 WindowState");
+                }
+                catch (Exception ex)
+                {
+                    Services.DesktopLog.Write($"[showmain] 还原对账失败: {ex.Message}");
+                }
+                return;
+            }
+
             if (!rising) return;
             // 启动后 5 秒内的首次激活是启动本身带起来的，不当作用户操作
             if (DateTime.UtcNow - startedAt < TimeSpan.FromSeconds(5)) return;
             // 刚点过托盘菜单：菜单交互也会让应用短暂上前台，这时不要弹窗
             if (DateTime.UtcNow - _trayMenuOpenedAt < TimeSpan.FromSeconds(3)) return;
             if (window.IsVisible) return;
-            // 最小化由系统还原（点 Dock 图标会自动 deminiaturize），这里只管「收起来」的状态
-            if (window.WindowState == WindowState.Minimized) return;
             Services.DesktopLog.Write("macOS activation → show main window");
             ShowMainWindow(window);
         };

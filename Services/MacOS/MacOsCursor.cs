@@ -25,13 +25,18 @@ internal static class MacOsCursor
     }
 
     private const string CoreGraphics = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics";
+    private const string CoreFoundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
 
     [DllImport(CoreGraphics)]
     private static extern nint CGEventCreate(nint source);
 
-    [DllImport(CoreGraphics)]
-    private static extern void CGEventRelease(nint evt);
+    // CGEvent 没有独立的 Release 导出（新系统上 dlsym("CGEventRelease") 直接返回 NULL，
+    // 用它 P/Invoke 会抛 EntryPointNotFoundException → TryGet 永远失败 → 拖边一直用兜底算法 → 抖动）。
+    // CGEventRef 就是 CFTypeRef，用 CoreFoundation 的 CFRelease 释放即可。
+    [DllImport(CoreFoundation)]
+    private static extern void CFRelease(nint handle);
 
+    // CGEventGetLocation 是「返回结构体」，不是 out 参数：签名写错会让 16 字节的返回值走错 ABI。
     [DllImport(CoreGraphics)]
     private static extern CGPoint CGEventGetLocation(nint evt);
 
@@ -53,7 +58,7 @@ internal static class MacOsCursor
             }
             finally
             {
-                CGEventRelease(evt);
+                CFRelease(evt);
             }
         }
         catch

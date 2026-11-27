@@ -279,9 +279,11 @@ public partial class DesktopGroupWindow : Window
 
         // 贴桌面 + 桌面空间行为
         MacOsWindowInterop.SetCollectionBehavior(this);
-        // 抬到桌面图标层：访达桌面窗（kCGDesktopIconWindowLevel）铺满整块屏幕，
-        // 停在壁纸层会被它整个盖住 → 卡片点不动、拖不动（本机实测访达桌面窗 layer=-2147483603）。
-        MacOsWindowInterop.SetDesktopIconLevel(this);
+        // 抬到桌面卡片层：访达桌面窗（kCGDesktopIconWindowLevel）铺满整块屏幕，
+        // 停在壁纸层会被它整个盖住 → 卡片点不动、拖不动（本机实测访达桌面窗 layer=-2147483603）；
+        // 与访达同层也不够 —— 主窗口一最小化，系统激活访达桌面，访达窗口就排到卡片前面，
+        // 卡片变成「看得见但点不动」。卡片层比访达高一层、比普通窗口低，问题彻底消失。
+        MacOsWindowInterop.SetDesktopCardLevel(this);
         // 原生窗口背景改成透明 + 非不透明，否则自绘圆角四周会露出黑边。
         MacOsWindowInterop.MakeTransparent(this);
 
@@ -810,7 +812,10 @@ public partial class DesktopGroupWindow : Window
         if (OperatingSystem.IsMacOS())
         {
             if (on) MacOsWindowInterop.SetFloatingLevel(this);
-            else MacOsWindowInterop.SetDesktopLevel(this);
+            // 取消钉住 = 回到桌面卡片层（比访达桌面窗高一层）。
+            // 原来这里回的是壁纸层（kCGDesktopWindowLevel），比访达桌面图标层还低 →
+            // 卡片被访达整个盖住 → 「点掉固定按钮后悬浮窗就点不动了」。
+            else MacOsWindowInterop.SetDesktopCardLevel(this);
             return;
         }
 
