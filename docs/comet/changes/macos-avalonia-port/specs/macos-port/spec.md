@@ -188,7 +188,7 @@ macOS 产物 SHALL 以标准 `.app` bundle 结构产出（含 `Info.plist` 必�
 
 - **验收：A11**
 - **WHEN** macOS 版启动并检测到 GitHub Release 有新版本
-- **THEN** 按既有 `update.json` 机制提示更新，Release 清单中包含 macOS 产物条目
+- **THEN** 按既有 GitHub Release 更新机制提示更新（macOS 端读按架构分开的 `update-macos-<rid>.json`；仓库根的 `update.json` 只服务 Windows 客户端，两条渠道互不干扰），Release 清单中包含 macOS 产物条目
 
 ### Requirement: 许可与交付
 

@@ -102,3 +102,5 @@
 # Open questions
 
 当前无未决项。已确认：Q1 桌面组件显隐（macOS 改为菜单栏 + 免权限 Carbon 全局快捷键，桌面双击取消）、Q2 签名（自签、未公证）、Q3 支持范围（macOS 14+ / arm64 + x64）。
+
+验收文案对齐（2026-11-28，独立验收 r20 提出）：A7 在 Runtime 里仍是旧文案（「用户授予辅助功能权限后额外支持双击桌面空白处触发」），与 Q1 已确认的口径冲突；A11 场景仍写「按既有 `update.json` 机制」，而 macOS 客户端实际读的是按架构分开的 `update-macos-<rid>.json`（根 `update.json` 只服务 Windows 客户端）。本次 Shape 只把这两处描述同步到已确认的事实，**验收范围与实现均不变**：A7 仍是「菜单栏开关 + Carbon 全局快捷键」生效，A11 仍是「沿用 GitHub Release 更新机制、macOS 产物出现在 Release 清单」。
