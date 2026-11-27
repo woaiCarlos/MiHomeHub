@@ -274,15 +274,20 @@ xattr -dr com.apple.quarantine /Applications/MiHomeHub.app
 git clone https://github.com/woaiCarlos/MiHomeHub.git
 cd MiHomeHub
 git checkout comet/macos-avalonia-port   # macOS 移植分支
-bash build/macos/package-macos.sh --rid osx-arm64    # Apple Silicon
-bash build/macos/package-macos.sh --rid osx-x64       # Intel
+git commit -am "你的改动"                  # 先提交：包内版本戳要等于这一次提交
+bash build/macos/publish-test-build.sh     # 唯一入口：两个架构都打
 ```
+
+`build/macos/publish-test-build.sh` 是**唯一入口**：它负责打包 → 校验包内版本戳 → 把 `.app` 覆盖到固定测试目录
+`output/macos-build-next/<rid>/` → 同步 dmg / 清单 / 校验和。它会在包内版本戳（`<版本>+<提交 SHA>`）
+与当前 `HEAD` 不一致时直接失败——上一版 1.0.12 就是「先打包、后提交」，溯源戳停在父提交上，验收被判失败。
+只打单个架构用 `--rid osx-arm64`（或 `osx-x64`）。
 
 产物在 `publish/release/<版本>/`：`osx-arm64/MiHomeHub.app` 与 `osx-x64/MiHomeHub.app`（按架构分目录，避免互相覆盖）、`MiHomeHub-Setup-<版本>-<rid>.dmg`、
 `update-macos-<rid>.json`（更新清单）、`SHA256SUMS-macos-<rid>.txt`（校验和）。
 脚本说明见 [build/macos/README.md](build/macos/README.md)。
 
-有付费 Apple Developer ID 时可以签名并公证：
+有付费 Apple Developer ID 时可以签名并公证（这一步用底层脚本 `package-macos.sh`，入口脚本不转发签名参数）：
 
 ```bash
 xcrun notarytool store-credentials mihomehub-notary     # 存一次钥匙串配置
@@ -293,6 +298,10 @@ bash build/macos/package-macos.sh \
 ```
 
 公证默认关闭：没有开发者账号时用不着，也省掉 Apple 上传与审核的等待。
+
+> **两个更新渠道各管各的**：仓库根的 `update.json` 是 **Windows 客户端**用的清单（它校验 `.exe` 文件名，
+> 客户端实际读的是**上游仓库** `Feiyudevs/MiHomeHub` 的 Release）；macOS 客户端读的是 fork 上的
+> `update-macos-<rid>.json`（按架构分开）。两条渠道互不影响。
 
 ### 设置与登录凭证在哪
 

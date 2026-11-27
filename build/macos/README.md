@@ -7,12 +7,27 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `package-macos.sh` | 主脚本：publish → 组装 `.app` → 签名 →（可选）公证 → 打 `.dmg` → 写清单与校验和 |
+| `publish-test-build.sh` | **唯一入口**：调 `package-macos.sh` 打包 → 校验包内版本戳与 HEAD 一致 → 把 `.app` 覆盖到 `output/macos-build-next/<rid>/` → 同步 dmg / 清单 / 校验和 |
+| `package-macos.sh` | 底层打包脚本：publish → 组装 `.app` → 签名 →（可选）公证 → 打 `.dmg` → 写清单与校验和。`publish-test-build.sh` 调它；需要自己传签名/公证参数时也直接用它 |
 | `make-icon.sh` | `Assets/logo-256.png` → `MiHomeHub.icns`（`sips` 缩放 + `iconutil` 打包） |
 | `Info.plist.in` | `Contents/Info.plist` 模板，`@@TOKEN@@` 由脚本替换 |
 | `entitlements.plist` | Hardened Runtime 所需的 entitlements（.NET 的 JIT 与库校验豁免是硬性要求） |
 
 ## 用法
+
+```bash
+# 日常出包：唯一入口，先提交再打包
+git commit -am "改动说明"
+bash build/macos/publish-test-build.sh                 # 两个架构都打
+bash build/macos/publish-test-build.sh --rid osx-arm64 # 只打 Apple Silicon
+bash build/macos/publish-test-build.sh --no-package    # 只重新同步（复用已有产物）
+```
+
+打包入口会做**版本溯源硬断言**：包内 `MiHomeHub.dll` 的 `InformationalVersion`（`<版本>+<HEAD SHA>`）
+必须等于当前 `HEAD`，对不上直接失败、不产出半成品。原因是包里的溯源戳只记录提交时的 HEAD，
+「先打包、后提交」会发出一个溯源到旧提交的包（1.0.12 就这么翻过车）。
+
+底层脚本（需要自己指定版本、输出目录或签名/公证参数时用）：
 
 ```bash
 # Apple Silicon（默认 ad-hoc 临时签名，不公证）

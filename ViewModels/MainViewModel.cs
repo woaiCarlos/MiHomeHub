@@ -106,6 +106,9 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _isDark = !ThemeStore.IsLight;
     [ObservableProperty] private bool _iconGlass = IconStyleStore.Glass;
     [ObservableProperty] private bool _autoStart = StartupRegistration.IsEnabled();
+
+    /// <summary>开机启动没开上的原因（成功时为空），显示在设置页的「开机启动」下面。</summary>
+    [ObservableProperty] private string _autoStartErrorText = StartupRegistration.LastError ?? "";
     [ObservableProperty] private bool _showMainWindowOnStartup = AppSettingsStore.ShowMainWindowOnStartup;
     [ObservableProperty] private bool _closeToTray = AppSettingsStore.CloseToTray;
     /// <summary>true = 卡片带投影；false = 扁平无投影。</summary>
@@ -888,6 +891,7 @@ public partial class MainViewModel : ObservableObject
         if (StartupRegistration.Apply(value))
         {
             AppSettingsStore.SetAutoStart(value);
+            AutoStartErrorText = "";
             Log(value ? "已开启开机启动" : "已关闭开机启动");
             return;
         }
@@ -895,7 +899,13 @@ public partial class MainViewModel : ObservableObject
         _revertingAutoStart = true;
         AutoStart = !value;
         _revertingAutoStart = false;
-        Log("开机启动设置失败：当前用户注册表不可写");
+        // 失败原因如实显示出来：以前只有一句「注册表不可写」，macOS 上写不进
+        // ~/Library/LaunchAgents 时这句话既不准确，也没告诉用户到底哪儿不对。
+        AutoStartErrorText = StartupRegistration.LastError
+            ?? (OperatingSystem.IsMacOS()
+                ? "开机启动项注册失败"
+                : "开机启动设置失败：当前用户注册表不可写");
+        Log($"开机启动设置失败：{AutoStartErrorText}");
     }
 
     partial void OnShowMainWindowOnStartupChanged(bool value)

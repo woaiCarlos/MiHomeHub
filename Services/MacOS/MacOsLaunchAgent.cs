@@ -64,6 +64,15 @@ internal static class MacOsLaunchAgent
         }
     }
 
+    /// <summary>
+    /// 最近一次失败的原因（写不进 plist / launchd 不可用等）。
+    /// <para>
+    /// 启动期对齐（Sync）和设置页开关（Apply）失败时都会记在这里，
+    /// 界面把它原样显示出来，而不是让用户对着一个「没生效」的开关猜。
+    /// </para>
+    /// </summary>
+    public static string? LastError { get; private set; }
+
     /// <summary>写入 / 删除启动项，返回是否成功。</summary>
     public static bool Apply(string executablePath, bool enabled)
     {
@@ -83,10 +92,15 @@ internal static class MacOsLaunchAgent
             // 但那要等目录监听生效；显式 bootstrap 一次，登录自启立刻可用。
             // 自己就是 launchd 拉起来的进程时不能做（bootout 会把这个 job 摘掉 = 把自己杀了）。
             if (!LaunchedByLaunchd) LoadAgent(path);
+            LastError = null;
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            // 写不进 plist（目录只读、被占、权限被改）时不能把异常抛给界面：
+            // 这里返回 false，由调用方把开关弹回去并把原因显示出来。
+            LastError = DescribeError(ex);
+            DesktopLog.Write($"[launchagent] 写入启动项失败：{LastError}");
             return false;
         }
     }
@@ -112,19 +126,46 @@ internal static class MacOsLaunchAgent
             return;
         }
 
-        var path = PlistPath();
-        if (PlistMatches(path, executablePath))
+        // 这一段必须整体兜住异常：它是启动期做的事，
+        // ~/Library/LaunchAgents 不可写（受管设备 ACL、只读 home、目录被占）时
+        // WritePlist 会抛 UnauthorizedAccessException —— 以前这个异常一路抛到
+        // App.OnFrameworkInitializationCompleted，进程直接 SIGABRT，
+        // 用户看到的是「双击没反应」，连主窗口都没有。
+        // 开机自启失败只该是「没开上」，不该是「整个应用起不来」。
+        try
         {
-            // plist 内容没变：别去动 launchd。
-            // launchd 里没加载这个 job 时补一次（系统重启前写的、或被 bootout 过）。
-            if (!LaunchedByLaunchd && !IsAgentLoaded()) LoadAgent(path);
-            return;
-        }
+            var path = PlistPath();
+            if (PlistMatches(path, executablePath))
+            {
+                // plist 内容没变：别去动 launchd。
+                // launchd 里没加载这个 job 时补一次（系统重启前写的、或被 bootout 过）。
+                if (!LaunchedByLaunchd && !IsAgentLoaded()) LoadAgent(path);
+                LastError = null;
+                return;
+            }
 
-        // plist 内容变了（可执行文件路径变了，或者键值有新内容）：
-        // 重写并让 launchd 里的 job 跟上，否则下次登录还是旧内容。
-        WritePlist(path, executablePath);
-        if (!LaunchedByLaunchd) LoadAgent(path);
+            // plist 内容变了（可执行文件路径变了，或者键值有新内容）：
+            // 重写并让 launchd 里的 job 跟上，否则下次登录还是旧内容。
+            WritePlist(path, executablePath);
+            if (!LaunchedByLaunchd) LoadAgent(path);
+            LastError = null;
+        }
+        catch (Exception ex)
+        {
+            LastError = DescribeError(ex);
+            DesktopLog.Write($"[launchagent] 启动项同步失败（不影响应用启动）：{LastError}");
+        }
+    }
+
+    /// <summary>把异常翻译成一句用户看得懂的话。</summary>
+    private static string DescribeError(Exception ex)
+    {
+        return ex switch
+        {
+            UnauthorizedAccessException => "没有权限写入 ~/Library/LaunchAgents，开机启动没开上",
+            IOException => $"写入 ~/Library/LaunchAgents 失败（{ex.Message}）",
+            _ => $"开机启动项注册失败（{ex.Message}）",
+        };
     }
 
     /// <summary>

@@ -44,7 +44,9 @@ public static class StartupRegistration
         if (OperatingSystem.IsMacOS())
         {
             if (ExecutablePath is not { } exe) return false;
-            return MacOsLaunchAgent.Apply(exe, enabled);
+            var ok = MacOsLaunchAgent.Apply(exe, enabled);
+            _lastError = MacOsLaunchAgent.LastError;
+            return ok;
         }
         var cmd = Command;
         if (cmd is null) return false;
@@ -52,19 +54,39 @@ public static class StartupRegistration
     }
 
     /// <summary>启动时对齐一次：升级或换目录后旧的 exe 路径会失效。</summary>
+    /// <remarks>
+    /// 这一步是启动期做的事，**任何异常都不能带崩应用**：
+    /// 以前 macOS 上写不进 plist 时 UnauthorizedAccessException 会一路抛到
+    /// App.OnFrameworkInitializationCompleted，进程 SIGABRT，用户连窗口都看不到。
+    /// 现在这里兜住异常并记进 <see cref="LastError"/>，界面如实显示原因。
+    /// </remarks>
     public static void Sync()
     {
-        if (OperatingSystem.IsMacOS())
+        try
         {
-            if (ExecutablePath is not { } exe) return;
-            MacOsLaunchAgent.Sync(exe, AppSettingsStore.AutoStart);
-            return;
+            if (OperatingSystem.IsMacOS())
+            {
+                if (ExecutablePath is not { } exe) return;
+                MacOsLaunchAgent.Sync(exe, AppSettingsStore.AutoStart);
+                _lastError = MacOsLaunchAgent.LastError;
+                return;
+            }
+            if (!AppSettingsStore.AutoStart) return;
+            var cmd = Command;
+            if (cmd is null || string.Equals(Read(), cmd, StringComparison.OrdinalIgnoreCase)) return;
+            Write(cmd);
         }
-        if (!AppSettingsStore.AutoStart) return;
-        var cmd = Command;
-        if (cmd is null || string.Equals(Read(), cmd, StringComparison.OrdinalIgnoreCase)) return;
-        Write(cmd);
+        catch (Exception ex)
+        {
+            _lastError = $"开机启动项对齐失败（{ex.Message}）";
+            DesktopLog.Write($"[startup] 启动项对齐失败（不影响应用启动）：{_lastError}");
+        }
     }
+
+    /// <summary>最近一次开机启动注册失败的原因（成功时为空）。</summary>
+    public static string? LastError => _lastError;
+
+    private static string? _lastError;
 
     private static string? Read()
     {
