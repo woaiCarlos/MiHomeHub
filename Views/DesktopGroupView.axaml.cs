@@ -217,17 +217,21 @@ public partial class DesktopGroupView : UserControl
         // 自己按位移改位置经常推不动；原生拖窗跟系统光标，一定跟手。
         if (OperatingSystem.IsMacOS())
         {
-            Host?.BeginNativeDrag(e);
-            if (Host?.NativeDragMoved == true)
+            // 拖 / 点由宿主异步判定（AppKit 拖窗可能同步跑完，也可能下一次 runloop 才处理），
+            // 这里先不等结果，等回调再决定算拖动还是算点击折叠。
+            Host?.BeginNativeDrag(e, moved =>
             {
-                // 拖过了：不算点击折叠
-                _moved = true;
-            }
-            else
-            {
-                // 没挪动 = 普通点击，直接走「点标题展开/收起」
-                HandleTitlePureClick();
-            }
+                if (moved)
+                {
+                    // 拖过了：不算点击折叠
+                    _moved = true;
+                }
+                else
+                {
+                    // 没挪动 = 普通点击，直接走「点标题展开/收起」
+                    HandleTitlePureClick();
+                }
+            });
             _pressed = false;
             e.Handled = true;
             return;
@@ -506,7 +510,7 @@ public partial class DesktopGroupView : UserControl
         // macOS：同样交给原生拖窗（理由同标题栏）
         if (OperatingSystem.IsMacOS())
         {
-            Host?.BeginNativeDrag(e);
+            Host?.BeginNativeDrag(e, _ => { });
             _bodyPressed = false;
             _bodyMoved = true;
             e.Handled = true;

@@ -872,9 +872,15 @@ public partial class DesktopGroupWindow : Window
     /// 原生拖窗跟的是系统光标，一定跟手；拖完再把新位置写回模型。
     /// </para>
     /// </summary>
-    public void BeginNativeDrag(PointerPressedEventArgs e)
+    public void BeginNativeDrag(PointerPressedEventArgs e, Action<bool>? onResult = null)
     {
-        if (!OperatingSystem.IsMacOS()) return;
+        if (!OperatingSystem.IsMacOS())
+        {
+            onResult?.Invoke(false);
+            return;
+        }
+
+        var beforePos = Position;
         CursorPosition.TryGet(out var before);
         try
         {
@@ -883,17 +889,23 @@ public partial class DesktopGroupWindow : Window
         catch (Exception ex)
         {
             DesktopLog.Write($"[desktop] 原生拖窗失败: {ex.Message}");
+            onResult?.Invoke(false);
             return;
         }
 
-        // 判断「这一下到底是拖了还是点了」：看光标有没有挪动（光标是地面真值，
+        // 「这一下到底是拖了还是点了」不能当场下判断：AppKit 的拖窗可能同步跑完，
+        // 也可能交给下一次 runloop 才处理。延后一点再看两件事 ——
+        // 窗口有没有真的挪过、光标有没有真的挪过（光标是地面真值，
         // 不受 Avalonia 位置同步时序影响）。
-        CursorPosition.TryGet(out var after);
-        NativeDragMoved = Math.Abs(after.X - before.X) > 3 || Math.Abs(after.Y - before.Y) > 3;
-        if (!NativeDragMoved) return;
-
-        // 原生拖完 Avalonia 的 Position 要等后端同步一帧才准，延后一点再落盘。
-        DispatcherTimer.RunOnce(() => SavePosition(), TimeSpan.FromMilliseconds(120));
+        DispatcherTimer.RunOnce(() =>
+        {
+            CursorPosition.TryGet(out var after);
+            var cursorMoved = Math.Abs(after.X - before.X) > 3 || Math.Abs(after.Y - before.Y) > 3;
+            var windowMoved = Position != beforePos;
+            NativeDragMoved = cursorMoved || windowMoved;
+            if (NativeDragMoved) SavePosition();
+            onResult?.Invoke(NativeDragMoved);
+        }, TimeSpan.FromMilliseconds(140));
     }
 
     /// <summary>最近一次原生拖动是否真的挪动了窗口（区分「拖」与「点」）。</summary>
