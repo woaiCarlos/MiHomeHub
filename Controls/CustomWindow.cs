@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
 using MiHomeHub.Services;
@@ -88,7 +89,10 @@ public class CustomWindow : Window
         // Windows 的 WM_NCHITTEST 路径保持原样，互不干扰）。
         if (OperatingSystem.IsMacOS())
         {
-            PointerPressed += MacOnPointerPressed;
+            // 指针按下走「隧道」阶段：边缘缩放必须先于子控件拿到事件。
+            // 窗口顶边压在自绘标题栏上，标题栏的 PointerPressed 会 BeginMoveDrag（原生拖窗）；
+            // 缩放和拖窗同时进行 → 顶边在两个位置之间狂跳（左/右/下边没有标题栏，所以没事）。
+            AddHandler(PointerPressedEvent, MacOnPointerPressedTunnel, RoutingStrategies.Tunnel);
             PointerMoved += MacOnPointerMoved;
             PointerReleased += MacOnPointerReleased;
         }
@@ -196,6 +200,19 @@ public class CustomWindow : Window
         _macHasPressCursor = Services.MacOS.MacOsCursor.TryGet(out _macPressCursor);
         e.Pointer.Capture(this);
         e.Handled = true;
+    }
+
+    /// <summary>
+    /// 隧道阶段的按下处理：只在指针落在窗口边缘的缩放带里才接管，
+    /// 其它位置一律放行给子控件（标题栏拖动、按钮点击都靠它）。
+    /// </summary>
+    private void MacOnPointerPressedTunnel(object? sender, PointerPressedEventArgs e)
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        if (e.Handled) return;
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (MacResolveEdge(e.GetPosition(this)) == MacResizeEdge.None) return;
+        MacOnPointerPressed(sender, e);
     }
 
     private void MacOnPointerMoved(object? sender, PointerEventArgs e)

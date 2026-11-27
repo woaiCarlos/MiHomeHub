@@ -217,6 +217,10 @@ public partial class DesktopGroupView : UserControl
         // 自己按位移改位置经常推不动；原生拖窗跟系统光标，一定跟手。
         if (OperatingSystem.IsMacOS())
         {
+            // 点在名称上才算「点名称切换展开/收起」，点在标题栏空白处才算「收起」——
+            // 和 Windows 版同一套判定（_pressOnName）。以前 macOS 分支没设这个标记，
+            // 结果点标题任意位置都直接收起分区，用户看着像「莫名其妙被关掉」。
+            _pressOnName = IsPressOnTitleText(e);
             // 拖 / 点由宿主异步判定（AppKit 拖窗可能同步跑完，也可能下一次 runloop 才处理），
             // 这里先不等结果，等回调再决定算拖动还是算点击折叠。
             Host?.BeginNativeDrag(e, moved =>

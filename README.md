@@ -331,6 +331,9 @@ bash build/macos/package-macos.sh \
   改由 `Controls/CustomWindow.cs` 自己按指针事件判定卡片边缘（阴影留白 34 DIP 内的 8 DIP 带宽）
   并计算新尺寸与位置。最小化时 macOS 侧保留主界面树（Windows 侧会卸下内容省内存），
   避免从 Dock 还原后主界面空白。
+  顶边那条缩放带压在自绘标题栏上，所以 macOS 的边缘命中走**隧道阶段**（`RoutingStrategies.Tunnel`）：
+  缩放先于标题栏拿到按下事件并标记 `Handled`，否则标题栏的原生拖窗会和缩放同时进行，
+  窗口在两个位置之间狂跳（左/右/下边没有标题栏，所以不受影响）。
 - **桌面分区卡片**：Windows 靠 `SetWindowLongPtr(GWL_HWNDPARENT)` 把窗口挂到桌面层（Progman），
   macOS 没有这层机制，改用 AppKit 把窗口的 `level` 设为 `kCGDesktopIconWindowLevel`
   并设 `NSWindowCollectionBehaviorStationary | CanJoinAllSpaces | IgnoresCycle`
@@ -342,6 +345,9 @@ bash build/macos/package-macos.sh \
   直接改 `NSWindow.level`（不设 Avalonia 的 `Topmost`，否则会被 Avalonia 覆盖回去）。
   卡片圆角靠 Avalonia 自己裁剪，原生窗口背景同时设成 clear + 非不透明（`MakeTransparent`），
   否则窗口矩形会露出一圈黑边。
+  「置顶」与「贴回桌面」在 macOS 上只差一个 `NSWindow.level`（浮层 3 ↔ 桌面卡片层），
+  屏幕上没别的窗口叠着时肉眼看不出差别，所以置顶时额外挂一个「置顶」标记在卡片标题栏上，
+  点击后立刻能看到状态。
 - **桌面卡片怎么拖**：macOS 上贴桌面的窗口不激活，指针事件还会时有时无，
   自己按指针位移改窗口位置经常「推不动」。所以 macOS 侧改成交给 AppKit 原生拖窗
   （`performDragWithEvent:`，`Views/DesktopGroupWindow.axaml.cs` 的 `BeginNativeDrag`），
@@ -374,8 +380,8 @@ bash build/macos/package-macos.sh \
   macOS 版的发布仓库是 <https://github.com/woaiCarlos/MiHomeHub>（上游仓库还没有 macOS 流水线），
   可用环境变量 `MIHOMEHUB_UPDATE_REPO` 指向别的仓库。
   未公证的包更新后同样要重新放行一次（Gatekeeper 每次都问）。
-  当前 macOS 发布是 tag `v1.0.6-macos.1`（标签指向的提交就是这份二进制的构建来源）：
-  <https://github.com/woaiCarlos/MiHomeHub/releases/tag/v1.0.6-macos.1>
+  当前 macOS 发布是 tag `v1.0.7-macos.1`（标签指向的提交就是这份二进制的构建来源）：
+  <https://github.com/woaiCarlos/MiHomeHub/releases/tag/v1.0.7-macos.1>
   （清单地址 `releases/latest/download/update-macos-<rid>.json`）。
 - **更新说明的来源**：macOS 清单里的 `notes` 取自仓库内的 `build/macos/release-notes-macos.md`
   （根目录 `update.json` 是 Windows 版的清单，不能拿来填 macOS 的说明）。
@@ -400,5 +406,5 @@ macOS 上「设备触发」的全局快捷键靠 `CGEventTap` 监听系统输入
 macOS 版是同一个 GPL-3.0-only 项目的移植，**继承 GPL-3.0-only**，不附加任何额外限制：
 分发 macOS 版可执行文件时，同样按 GPL-3.0 第 6 节提供对应版本的完整源代码
 （仓库 <https://github.com/woaiCarlos/MiHomeHub>，macOS 移植分支 `comet/macos-avalonia-port`，
-以 Git 标签固定对应版本，如 macOS 发布 `v1.0.6-macos.1`；标签上的源码即该二进制的构建来源），
+以 Git 标签固定对应版本，如 macOS 发布 `v1.0.7-macos.1`；标签上的源码即该二进制的构建来源），
 并随包附带 `LICENSE`、`NOTICE`、`THIRD-PARTY-NOTICES.md`。

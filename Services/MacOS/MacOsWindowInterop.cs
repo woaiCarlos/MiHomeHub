@@ -66,11 +66,13 @@ internal static class MacOsWindowInterop
     public const long FloatingWindowLevel = 3;
 
     /// <summary>
-    /// <c>NSWindowCollectionBehavior</c>：Stationary(1) | CanJoinAllSpaces(16) | IgnoresCycle(256)。
-    /// Stationary = 换桌面不跟着跑；CanJoinAllSpaces = 所有「桌面空间」都显示；
-    /// IgnoresCycle = 不参与 Cmd+Tab 轮换（对应 Windows 的 WS_EX_TOOLWINDOW）。
+    /// <c>NSWindowCollectionBehavior</c>：CanJoinAllSpaces(1) | Stationary(16) |
+    /// IgnoresCycle(64) | FullScreenAuxiliary(256)。
+    /// CanJoinAllSpaces = 所有「桌面空间」都显示（对应 Windows 桌面组件跟着桌面走）；
+    /// IgnoresCycle = 不参与 Cmd+Tab 轮换（对应 Windows 上属于 Explorer 的桌面窗口，
+    /// 不出现在 Alt+Tab 里）；FullScreenAuxiliary = 全屏应用时也留在桌面上。
     /// </summary>
-    public const long DesktopCollectionBehavior = 1 | 16 | 256;
+    public const long DesktopCollectionBehavior = 1 | 16 | 64 | 256;
 
     private const string ObjC = "/usr/lib/libobjc.dylib";
 
