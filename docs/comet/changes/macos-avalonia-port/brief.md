@@ -14,10 +14,10 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `Services/MacOS/DesktopWindowShim.cs` | Avalonia 平台句柄 → NSWindow 的 AppKit 胶水：桌面层级（`kCGDesktopIconWindowLevel`）、`collectionBehavior`（Stationary/CanJoinAllSpaces/IgnoresCycle）、鼠标穿透、圆角/毛玻璃、`ignoresMouseEvents`。仅在 `osx` 编译 |
+| `Services/MacOS/MacOsWindowInterop.cs` | Avalonia 平台句柄 → NSWindow 的 AppKit 胶水：桌面层级（`kCGDesktopIconWindowLevel`）、`collectionBehavior`（Stationary/CanJoinAllSpaces/IgnoresCycle）、鼠标穿透、圆角/毛玻璃、`ignoresMouseEvents`。仅在 `osx` 编译 |
 | `Services/MacOS/MacOsCarbonHotkey.cs` | macOS 上「收起/呼出桌面组件」的最终实现：Carbon `RegisterEventHotKey` 全局快捷键（免辅助功能权限）+ 菜单栏开关。**原计划的 `Services/MacOS/DesktopDoubleClickWatcher.cs`（CGEventTap 双击桌面）已按用户确认取消** —— 自签分发每次重编译签名都会变，辅助功能授权会被系统重置，方案不稳定 |
-| `Services/MacOS/KeychainStore.cs` | 登录凭据（auth.json 等敏感字段）改存 macOS Keychain，替代 Windows DPAPI |
-| `Services/MacOS/LaunchAgentService.cs` | 开机自启，替代 Windows 启动项注册 |
+| `Services/MacOS/MacOsKeychain.cs` | 登录凭据（auth.json 等敏感字段）改存 macOS Keychain，替代 Windows DPAPI |
+| `Services/MacOS/MacOsLaunchAgent.cs` | 开机自启，替代 Windows 启动项注册 |
 | `build/macos/` | macOS 打包脚本：`Info.plist`、`entitlements`（含 `com.apple.security.cs.allow-jit`）、签名、公证（`xcrun notarytool`）、staple、DMG 制作 |
 | `.github/workflows/macos-release.yml` | 在 macOS runner 上出 arm64/x64 包并挂到 GitHub Release（可复用现有 release 流程） |
 
@@ -65,7 +65,7 @@
 
 - 路线：保留 C#/XAML，跨平台编译（Avalonia 11.3.9 macOS 后端 `Avalonia.Native`），不写 Swift 重写版。
 - 桌面组件：保留 `Desktop*.axaml` 原样，靠一层 AppKit shim 把窗口钉到 macOS 桌面层。
-- macOS 原生能力缺口全部用小胶水补：层级/置底/圆角/毛玻璃/鼠标穿透 → NSWindow；凭据 → Keychain；开机自启 → LaunchAgent；托盘与全局热键 → Avalonia 内置实现。
+- macOS 原生能力缺口全部用小胶水补：层级/置底/圆角/毛玻璃/鼠标穿透 → NSWindow；凭据 → Keychain；开机自启 → LaunchAgent；托盘图标 → Avalonia `TrayIcon`（macOS 上 `TrayIcon.Clicked` 不触发，交互走原生菜单）；全局热键 → Avalonia 11.3.9 没有 `GlobalHotKey` 类型，设备级快捷键用 CGEventTap（需辅助功能权限）、桌面组件显隐用 Carbon `RegisterEventHotKey`（免权限）。
 - 桌面组件显隐（Q1 已在实现阶段按用户确认改定）：macOS 放弃桌面双击识别，改为**菜单栏开关 + Carbon `RegisterEventHotKey` 全局快捷键**（默认 `Alt+Cmd+D`，设置页可换），零权限、开机即用、不受自签重编译导致授权失效的影响。Windows 版仍沿用 `DoubleClickDesktopToggles` 与原有热键。
 - 交付形态：同一份代码同时产出 Windows 与 macOS 包，Windows 侧行为不回退。
 - 许可：GPL-3.0-only 继承，macOS 版与公开仓库保持开源。
