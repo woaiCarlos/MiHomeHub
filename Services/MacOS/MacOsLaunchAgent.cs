@@ -245,12 +245,43 @@ internal static class MacOsLaunchAgent
     private static void LoadAgent(string plistPath)
     {
         if (!File.Exists(plistPath)) return;
+        if (RunningInsideAgentJob())
+        {
+            // 我们自己就是这个 job：bootout 会把正在跑的这个 job 摘掉 = 进程当场被杀
+            //（实测：登录自启拉起来的进程每次启动都在这里把自己杀掉）。
+            // 只能等下次登录让 launchd 重新加载新 plist。
+            DesktopLog.Write("[launchagent] 当前进程就是 launchd job，跳过重载（下次登录生效）");
+            return;
+        }
         UnloadAgent();
         var output = RunLaunchctl($"bootstrap gui/{CurrentUserId()} \"{plistPath}\"");
         if (!string.IsNullOrEmpty(output))
         {
             DesktopLog.Write($"[launchagent] bootstrap 失败: {output}");
         }
+    }
+
+    /// <summary>
+    /// 当前进程是不是正跑在 launchd 的这个 job 里。
+    /// <para>
+    /// 判据：<c>launchctl print</c> 里正在运行的 job 会列出它自己的 pid，
+    /// 跟自己的 pid 一样就说明「我就是这个 job」。
+    /// 这个判据不依赖 plist 里的环境标记，所以**第一次**从旧 plist 升级过来时也管用
+    /// （旧 plist 没有标记，但照样会被 bootout 掉）。
+    /// </para>
+    /// </summary>
+    private static bool RunningInsideAgentJob()
+    {
+        var output = RunLaunchctl($"print gui/{CurrentUserId()}/{Label}");
+        if (string.IsNullOrEmpty(output)) return false;
+        var pid = Environment.ProcessId.ToString();
+        foreach (var line in output.Split('\n'))
+        {
+            var text = line.Trim();
+            if (!text.StartsWith("pid = ", StringComparison.Ordinal)) continue;
+            if (text.Substring("pid = ".Length).Trim() == pid) return true;
+        }
+        return false;
     }
 
     /// <summary>把 agent 从 launchd 里摘掉（关掉开机自启时用）。</summary>
