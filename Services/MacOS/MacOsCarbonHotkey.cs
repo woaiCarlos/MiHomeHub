@@ -211,6 +211,9 @@ internal static class MacOsCarbonHotkey
         var parts = combo.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (parts.Length == 0) return false;
 
+        // 注意：kVK_A = 0x00，键码 0 是合法值，不能用 keyCode != 0 判断「有没有找到键」。
+        var keyFound = false;
+
         foreach (var part in parts)
         {
             switch (part.ToLowerInvariant())
@@ -236,10 +239,11 @@ internal static class MacOsCarbonHotkey
             }
 
             if (!KeyCodes.TryGetValue(part.ToUpperInvariant(), out keyCode)) return false;
+            keyFound = true;
         }
 
         // 光按修饰键没有意义
-        return keyCode != 0 && modifiers != 0;
+        return keyFound && modifiers != 0;
     }
 
     /// <summary>
