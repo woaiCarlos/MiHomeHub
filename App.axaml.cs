@@ -74,6 +74,12 @@ public partial class App : Application
             }
             desktop.MainWindow = window;
 
+            // 系统级退出（macOS：Dock 图标右键 → 退出 / ⌘Q）走的是 lifetime 的 ShutdownRequested，
+            // 随后窗口会被程序化关闭。默认的「关窗收进托盘」会把这次关闭 cancel 掉，
+            // 于是系统收到的是「用户取消」(-128)，表现为点退出毫无反应、只能强杀。
+            // 这里在真正退出前先放行，让关闭流程走完。
+            desktop.ShutdownRequested += (_, _) => window.AllowSystemShutdown();
+
             // 桌面组件：读上次的分区布局，开着的分区直接贴回桌面（主窗口收起进托盘也照样显示）
             Services.DesktopHost.Initialize((MainViewModel)window.DataContext);
             if (window.DataContext is MainViewModel mainVm)

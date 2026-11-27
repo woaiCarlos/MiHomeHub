@@ -108,8 +108,22 @@ public partial class MainWindow : CustomWindow
         }
     }
 
+    /// <summary>
+    /// 允许系统级退出（macOS Dock 退出 / ⌘Q / lifetime 关闭）把窗口真正关掉。
+    /// 不放行的话，「关窗收进托盘」会把这次程序化关闭 cancel 掉，
+    /// 系统收到「用户取消」(-128)，用户看着像点退出没反应。
+    /// </summary>
+    internal void AllowSystemShutdown()
+    {
+        _allowExit = true;
+        _memoryTrimmersClosed = true;
+        StopAutomaticMemoryTrimmers();
+        _gpuReleaseTimer?.Stop();
+    }
+
     private void OnClosing(object? sender, WindowClosingEventArgs e)
     {
+        DesktopLog.Write($"[closing] programmatic={e.IsProgrammatic} allowExit={_allowExit}");
         // 去抖中的采集先落地，否则最后 120ms 内的挪动会丢
         _boundsCaptureTimer?.Dispose();
         _boundsCaptureTimer = null;

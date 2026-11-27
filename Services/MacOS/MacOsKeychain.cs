@@ -29,6 +29,16 @@ namespace MiHomeHub.Services.MacOS;
 /// 用户拒绝或非交互环境下会直接失败——那种情况要静默降级（调用方回退明文），
 /// 不能因为存不进钥匙串就登不上号。
 /// </para>
+/// <para>
+/// <b>另一个必须记住的坑</b>：钥匙串条目是「上一版程序」写进去的，
+/// 而本项目是自签（ad-hoc）分发——每次重新编译签名都变了，
+/// macOS 会把新程序当成「另一个应用」，读取时要求用户点确认。
+/// 没有人点确认时 SecKeychainFindGenericPassword 不会返回，
+/// 而是挂在 mach_msg 上等 securityd 回话，把调用线程整个卡死
+/// （实测：启动线程卡在这里，应用既没有界面也退不掉）。
+/// 所以钥匙串访问一律放后台线程并带超时，超时按「取不到」处理，
+/// 绝不因为钥匙串把启动卡住。
+/// </para>
 /// </summary>
 internal static class MacOsKeychain
 {
@@ -38,12 +48,76 @@ internal static class MacOsKeychain
     /// <summary>存放登录凭证的条目名（对应 auth.json）。</summary>
     public const string AccountAuth = "auth.json";
 
+    /// <summary>读操作的超时上限：超了就当没读到，调用方回退明文。</summary>
+    private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>写/删操作的超时上限。</summary>
+    private static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(4);
+
+    /// <summary>
+    /// 本进程内是否已判定「钥匙串取不到」（超时或被拒）。
+    /// 判定一次就不再重试，免得每次启动都白等一个超时。
+    /// </summary>
+    private static bool _unavailable;
+
     /// <summary>写入 / 覆盖一条通用密码；成功返回 true，失败返回 false（不抛异常）。</summary>
     public static bool TryStore(string account, byte[] secret)
     {
         // 非 macOS 平台没有 Security.framework，直接挡掉（免得 DllNotFoundException）
         if (!OperatingSystem.IsMacOS()) return false;
         if (string.IsNullOrEmpty(account) || secret is null || secret.Length == 0) return false;
+        var result = RunWithTimeout(() => NativeTryStore(account, secret), false, WriteTimeout);
+        if (!result.Ok) _unavailable = true;
+        return result.Value;
+    }
+
+    /// <summary>读出一条通用密码；读不到（没有这条 / 被拒 / 超时）返回 null。</summary>
+    public static byte[]? TryLoad(string account)
+    {
+        if (!OperatingSystem.IsMacOS()) return null;
+        if (string.IsNullOrEmpty(account)) return null;
+        if (_unavailable) return null;
+        var result = RunWithTimeout<byte[]?>(() => NativeTryLoad(account), null, ReadTimeout);
+        if (!result.Ok)
+        {
+            _unavailable = true;
+            DesktopLog.Write("[keychain] 读取不可用（超时或被拒），本进程内不再重试");
+        }
+        return result.Value;
+    }
+
+    /// <summary>删掉一条通用密码；本来就没有也算成功。</summary>
+    public static void Delete(string account)
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        if (string.IsNullOrEmpty(account)) return;
+        var result = RunWithTimeout(() => NativeDelete(account), true, WriteTimeout);
+        if (!result.Ok) _unavailable = true;
+    }
+
+    /// <summary>
+    /// 在后台线程跑一次 Security.framework 调用，并带超时。
+    /// 拿不到就返回 fallback，绝不把调用线程挂在 securityd 的 mach_msg 上。
+    /// </summary>
+    private static (T Value, bool Ok) RunWithTimeout<T>(Func<T> action, T fallback, TimeSpan timeout)
+    {
+        Task<T>? task = null;
+        try
+        {
+            task = Task.Run(action);
+            if (task.Wait(timeout)) return (task.Result, true);
+        }
+        catch (Exception)
+        {
+            // 原生调用抛了：按「取不到」处理。
+            return (fallback, false);
+        }
+        // 超时：后台线程继续挂着等 securityd，进程退出时自然结束。
+        return (fallback, false);
+    }
+
+    private static bool NativeTryStore(string account, byte[] secret)
+    {
         try
         {
             var service = Encoding.UTF8.GetBytes(ServiceName);
@@ -58,7 +132,11 @@ internal static class MacOsKeychain
                 (uint)name.Length, name,
                 (uint)secret.Length, secret,
                 out var itemRef);
-            if (itemRef != IntPtr.Zero) CFRelease(itemRef);  // 条目本身留在钥匙串里，只放掉我们这个引用
+            if (itemRef != IntPtr.Zero)
+            {
+                RelaxAccess(itemRef);   // 允许任何程序读取，免去下次启动弹授权框
+                CFRelease(itemRef);     // 条目本身留在钥匙串里，只放掉我们这个引用
+            }
             return status == ErrorSuccess;
         }
         catch
@@ -68,11 +146,8 @@ internal static class MacOsKeychain
         }
     }
 
-    /// <summary>读出一条通用密码；读不到（没有这条 / 被拒）返回 null。</summary>
-    public static byte[]? TryLoad(string account)
+    private static byte[]? NativeTryLoad(string account)
     {
-        if (!OperatingSystem.IsMacOS()) return null;
-        if (string.IsNullOrEmpty(account)) return null;
         try
         {
             var service = Encoding.UTF8.GetBytes(ServiceName);
@@ -104,20 +179,47 @@ internal static class MacOsKeychain
         }
     }
 
-    /// <summary>删掉一条通用密码；本来就没有也算成功。</summary>
-    public static void Delete(string account)
+    private static bool NativeDelete(string account)
     {
-        if (!OperatingSystem.IsMacOS()) return;
-        if (string.IsNullOrEmpty(account)) return;
         try
         {
             var service = Encoding.UTF8.GetBytes(ServiceName);
             var name = Encoding.UTF8.GetBytes(account);
             DeleteExisting(service, name);
+            return true;
         }
         catch
         {
             // 删不掉就留着，调用方不依赖删除结果
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 把条目的访问控制改成「任何程序都能读，不用弹窗确认」。
+    /// 默认 ACL 只认「写这条的那份签名」，而自签分发每次重新编译签名都变，
+    /// 下次读就会变成「另一个应用要访问」→ 弹授权框 → 没人点就永远挂着。
+    /// 这套 API 在新系统上已废弃，能用就用，失败也不影响主流程。
+    /// </summary>
+    private static void RelaxAccess(IntPtr itemRef)
+    {
+        try
+        {
+            if (SecAccessCreate(IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out var access) == ErrorSuccess && access != IntPtr.Zero)
+            {
+                try
+                {
+                    SecKeychainItemSetAccess(itemRef, access);
+                }
+                finally
+                {
+                    CFRelease(access);
+                }
+            }
+        }
+        catch
+        {
+            // 老系统没有这组 API：忽略，读取超时兜底照样生效。
         }
     }
 
@@ -153,6 +255,14 @@ internal static class MacOsKeychain
     /// </summary>
     [DllImport("/System/Library/Frameworks/Security.framework/Security")]
     private static extern int SecKeychainItemFreeContent(IntPtr attrList, IntPtr data);
+
+    /// <summary>创建访问控制对象；trustedList 传 NULL 表示「任何程序都能访问，不用确认」。</summary>
+    [DllImport("/System/Library/Frameworks/Security.framework/Security")]
+    private static extern int SecAccessCreate(IntPtr descriptor, IntPtr trustedList, IntPtr trustedAppList, out IntPtr accessRef);
+
+    /// <summary>给条目设置访问控制。</summary>
+    [DllImport("/System/Library/Frameworks/Security.framework/Security")]
+    private static extern int SecKeychainItemSetAccess(IntPtr itemRef, IntPtr accessRef);
 
     [DllImport("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")]
     private static extern void CFRelease(IntPtr cf);
