@@ -286,6 +286,12 @@ public partial class DesktopGroupWindow : Window
         MacOsWindowInterop.SetDesktopCardLevel(this);
         // 原生窗口背景改成透明 + 非不透明，否则自绘圆角四周会露出黑边。
         MacOsWindowInterop.MakeTransparent(this);
+        // 毛玻璃层 + 圆角裁剪（对应 Windows 的 DWM 圆角 / ACCENT 亚克力）。
+        RefreshDesktopBlur();
+        // 点卡片不抢焦点（对应 Windows 的 WS_EX_NOACTIVATE）：
+        // ShowActivated=false 只管「显示时不要激活」，点击时照样会把 App 拉到前台、
+        // 把用户正在用的窗口顶掉；这里把窗口换成不能成为 key window 的子类。
+        MacOsWindowInterop.MakeNonActivating(this);
 
         // 上次退出前钉住的分区：开机直接回到浮层
         if (_vm.IsTopmost)
@@ -337,12 +343,14 @@ public partial class DesktopGroupWindow : Window
     /// <summary>
     /// macOS 版外观：
     /// <list type="bullet">
-    /// <item>磨砂 = TransparencyLevelHint：玻璃预设用 AcrylicBlur（macOS 后端映射成
-    /// NSVisualEffectView 的 Blur 模式，是真的背景模糊），非玻璃预设用 Transparent（只剩描边和内容）。</item>
+    /// <item>磨砂 = 自建的 NSVisualEffectView（BehindWindow + HUDWindow + Active）。
+    /// Avalonia 自带的 AcrylicBlur 在 macOS 上不生效（那层 effect view 恒 hidden=1），
+    /// 所以这里自己插一层，插在 contentView 最底层，卡片底色叠在模糊上 ——
+    /// 和 Windows 版 DWM ACCENT 亚克力的关系一致。</item>
     /// <item>浅色底色预设时整块分区切浅色主题，否则白底上仍是近白字。</item>
     /// </list>
-    /// 圆角与阴影不在这里处理：macOS 上由 XAML 的 CornerRadius / BoxShadow 画，
-    /// 不依赖任何窗口级 API。
+    /// 圆角不在这里处理：macOS 上由 contentView 的图层裁剪收口（对应 Windows 的 DWM 圆角），
+    /// 阴影仍由 XAML 的 BoxShadow 画。
     /// </summary>
     private void ApplyChromeMac()
     {
@@ -352,12 +360,25 @@ public partial class DesktopGroupWindow : Window
         var variant = DesktopPalette.IsLight(look) ? ThemeVariant.Light : ThemeVariant.Dark;
         if (RequestedThemeVariant != variant) RequestedThemeVariant = variant;
 
-        // TransparencyLevelHint 是只读列表属性，必须整体重新赋值。
-        // macOS 上不用 AcrylicBlur：它对应 NSVisualEffectView，是一块<b>铺满窗口矩形</b>的材质，
-        // 自绘圆角收不住它 —— 四角会露出黑边（用户反馈「四个角显示黑边」），底色也会被材质压偏。
-        // 统一用 Transparent：背景完全交给 XAML 的 CardBrush 画，配色才可控。
+        // 窗口本身保持透明：底色交给 XAML 的 CardBrush，模糊交给下面自建的效果层。
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
         MacOsWindowInterop.MakeTransparent(this);
+        RefreshDesktopBlur();
+    }
+
+    /// <summary>
+    /// 重新贴一遍毛玻璃效果层（开/关、尺寸变了都要重贴）。
+    /// 尺寸用的是 ClientSize（Avalonia 在 macOS 上给的是「点」，与 NSSize 同单位，不用再乘 RenderScaling）。
+    /// </summary>
+    private void RefreshDesktopBlur()
+    {
+        var look = DesktopHost.Look;
+        // ClientSize 在布局跑完前可能是 0（刚打开时），退回窗口自身的宽高。
+        var size = ClientSize;
+        var width = size.Width > 1 ? size.Width : Width;
+        var height = size.Height > 1 ? size.Height : Height;
+        var ok = MacOsWindowInterop.SetDesktopBlur(this, look.Glass, Corner, width, height);
+        DesktopLog.Write($"[chrome] macOS 毛玻璃 glass={look.Glass} ok={ok} size={width:F0}x{height:F0}");
     }
 
     /// <summary>
@@ -868,53 +889,6 @@ public partial class DesktopGroupWindow : Window
     // ================= 拖动 / 拉伸 =================
     // 坐标一律取系统光标（屏幕像素）：贴桌面窗拖动时指针相对窗口的位置不变，
     // 用窗口内坐标算位移会自己抵消掉，只有屏幕坐标才推得动。
-
-    /// <summary>
-    /// macOS：把拖动交给 AppKit 的原生拖窗（<c>performDragWithEvent:</c>）。
-    /// <para>
-    /// 自己按指针位移改 <c>Position</c> 的做法在贴桌面的窗上不稳：这类窗不激活、
-    /// 指针事件时有时无，一旦漏掉一次移动，窗口就停在原地像是拖不动。
-    /// 原生拖窗跟的是系统光标，一定跟手；拖完再把新位置写回模型。
-    /// </para>
-    /// </summary>
-    public void BeginNativeDrag(PointerPressedEventArgs e, Action<bool>? onResult = null)
-    {
-        if (!OperatingSystem.IsMacOS())
-        {
-            onResult?.Invoke(false);
-            return;
-        }
-
-        var beforePos = Position;
-        CursorPosition.TryGet(out var before);
-        try
-        {
-            BeginMoveDrag(e);
-        }
-        catch (Exception ex)
-        {
-            DesktopLog.Write($"[desktop] 原生拖窗失败: {ex.Message}");
-            onResult?.Invoke(false);
-            return;
-        }
-
-        // 「这一下到底是拖了还是点了」不能当场下判断：AppKit 的拖窗可能同步跑完，
-        // 也可能交给下一次 runloop 才处理。延后一点再看两件事 ——
-        // 窗口有没有真的挪过、光标有没有真的挪过（光标是地面真值，
-        // 不受 Avalonia 位置同步时序影响）。
-        DispatcherTimer.RunOnce(() =>
-        {
-            CursorPosition.TryGet(out var after);
-            var cursorMoved = Math.Abs(after.X - before.X) > 3 || Math.Abs(after.Y - before.Y) > 3;
-            var windowMoved = Position != beforePos;
-            NativeDragMoved = cursorMoved || windowMoved;
-            if (NativeDragMoved) SavePosition();
-            onResult?.Invoke(NativeDragMoved);
-        }, TimeSpan.FromMilliseconds(140));
-    }
-
-    /// <summary>最近一次原生拖动是否真的挪动了窗口（区分「拖」与「点」）。</summary>
-    public bool NativeDragMoved { get; private set; }
 
     public void BeginDrag()
     {

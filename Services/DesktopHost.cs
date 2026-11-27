@@ -9,6 +9,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Threading;
 using MiHomeHub.Models;
+using MiHomeHub.Services.MacOS;
 using MiHomeHub.ViewModels;
 using MiHomeHub.Views;
 
@@ -400,7 +401,10 @@ public static class DesktopHost
         foreach (var win in Windows.Values)
         {
             // 用 Avalonia 自己的几何算，不走 Win32：macOS 上没有 HWND，GetWindowRect 不可用。
-            var scale = win.RenderScaling <= 0 ? 1 : win.RenderScaling;
+            // 坐标一律按逻辑点：Windows 上 Win32 给的是物理像素、要乘 RenderScaling；
+            // macOS 上 Position/Bounds 与光标坐标本来就是逻辑点（Screen.Scaling 恒 1），
+            // 再乘一次 RenderScaling（=2）会把判定范围整整放大一倍。
+            var scale = OperatingSystem.IsMacOS() ? 1d : (win.RenderScaling <= 0 ? 1d : win.RenderScaling);
             var origin = win.Position;
             var width = (int)Math.Round(win.Bounds.Width * scale);
             var height = (int)Math.Round(win.Bounds.Height * scale);
@@ -837,6 +841,17 @@ public static class DesktopHost
         => _groupMenu is { IsVisible: true } m && ReferenceEquals(m.Target, vm);
 
     /// <summary>分区「⋯」菜单：贴在按钮下方弹出（下方放不下才翻到上方），再点一次（或失焦）收起。</summary>
+    /// <summary>
+    /// 桌面浮层要压在「钉住的分区卡片」之上（Windows 的 Topmost 语义）：
+    /// macOS 上浮层与钉住卡片都是浮层级（3），同层看激活顺序 → 浮层可能被卡片盖住。
+    /// 这里把浮层抬到 statusPanel 层（20），只影响这几个桌面浮层，不动主窗口。
+    /// </summary>
+    private static void RaisePopup(Window win)
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        MacOsWindowInterop.SetLevel(win, MacOsWindowInterop.PopupWindowLevel);
+    }
+
     public static void OpenGroupMenu(DesktopZoneVm vm, PixelRect anchor)
     {
         if (_groupMenu is { IsVisible: true } open && ReferenceEquals(open.Target, vm))
@@ -855,6 +870,7 @@ public static class DesktopHost
         };
         menu.Bind(vm, anchor);
         menu.Show();
+        RaisePopup(menu);
         DesktopLog.Write($"[menu] Show anchor={anchor} visible={menu.IsVisible}");
     }
 
@@ -868,6 +884,7 @@ public static class DesktopHost
         _appearance.Reload();
         PopupPlacement.CenterOnScreen(_appearance, _appearance.Width, _appearance.Height);
         if (!_appearance.IsVisible) _appearance.Show();
+        RaisePopup(_appearance);
         _appearance.Activate();
     }
 
@@ -906,6 +923,7 @@ public static class DesktopHost
         };
         win.Bind(vm, anchor);
         win.Show();
+        RaisePopup(win);
     }
 
     /// <summary>音量按钮：贴着按钮弹一枚滑条窗（桌面窗是 NOACTIVATE，Avalonia 的 Popup 会被埋，只能独立窗口）。</summary>
@@ -946,6 +964,7 @@ public static class DesktopHost
         };
         win.Bind(vm, anchor);
         win.Show();
+        RaisePopup(win);
     }
 
     /// <summary>空调名：弹一个贴着的空调选择窗，选完即写回全局默认空调。</summary>
@@ -966,6 +985,7 @@ public static class DesktopHost
         };
         win.Bind(vm, anchor);
         win.Show();
+        RaisePopup(win);
     }
 
     private static void CloseGroupDialogs(DesktopZoneVm vm)

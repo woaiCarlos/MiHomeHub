@@ -15,6 +15,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using MiHomeHub.Controls;
 using MiHomeHub.Services;
+using MiHomeHub.Services.MacOS;
 using MiHomeHub.ViewModels;
 
 namespace MiHomeHub.Views;
@@ -213,41 +214,13 @@ public partial class DesktopGroupView : UserControl
             return;
         }
 
-        // macOS：交给 AppKit 原生拖窗。贴桌面的窗不激活、指针事件还时有时无，
-        // 自己按位移改位置经常推不动；原生拖窗跟系统光标，一定跟手。
-        if (OperatingSystem.IsMacOS())
-        {
-            // 点在名称上才算「点名称切换展开/收起」，点在标题栏空白处才算「收起」——
-            // 和 Windows 版同一套判定（_pressOnName）。以前 macOS 分支没设这个标记，
-            // 结果点标题任意位置都直接收起分区，用户看着像「莫名其妙被关掉」。
-            _pressOnName = IsPressOnTitleText(e);
-            // 拖 / 点由宿主异步判定（AppKit 拖窗可能同步跑完，也可能下一次 runloop 才处理），
-            // 这里先不等结果，等回调再决定算拖动还是算点击折叠。
-            Host?.BeginNativeDrag(e, moved =>
-            {
-                if (moved)
-                {
-                    // 拖过了：不算点击折叠
-                    _moved = true;
-                }
-                else
-                {
-                    // 没挪动 = 普通点击，直接走「点标题展开/收起」
-                    HandleTitlePureClick();
-                }
-            });
-            _pressed = false;
-            e.Handled = true;
-            return;
-        }
-
+        // 两端同一套：按下只记起点，过阈值才算拖动（贴桌面的窗不抢焦点，
+        // 按下就 Capture 会让 PointerReleased 收不到，单击折叠就永远不触发）。
         _pressOnName = IsPressOnTitleText(e);
         _pressPoint = e.GetPosition(this);
         _moved = false;
         _pressed = true;
 
-        // 不在按下时抢捕获：贴桌面窗是 NOACTIVATE，按下就 Capture 会让 PointerReleased 收不到，
-        // 单击折叠就永远不触发。等真的拖动（过阈值）再捕获。
         e.Handled = true;
     }
 
@@ -511,16 +484,7 @@ public partial class DesktopGroupView : UserControl
         _bodyMoved = false;
         _bodyPoint = e.GetPosition(this);
 
-        // macOS：同样交给原生拖窗（理由同标题栏）
-        if (OperatingSystem.IsMacOS())
-        {
-            Host?.BeginNativeDrag(e, _ => { });
-            _bodyPressed = false;
-            _bodyMoved = true;
-            e.Handled = true;
-            return;
-        }
-
+        // 和标题栏同一套：过阈值才算拖动
         e.Handled = true;
     }
 
@@ -577,9 +541,12 @@ public partial class DesktopGroupView : UserControl
     private void ScheduleToggle()
     {
         CancelPendingClick();
-        // macOS 没有 GetDoubleClickTime（系统双击间隔不可读），用 macOS 约定的 500ms
-        var ms = OperatingSystem.IsMacOS() ? 500 : DesktopNative.GetDoubleClickTime();
-        if (ms == 0) ms = 500;
+        // 两端都读系统设置里的双击间隔：Windows 是 GetDoubleClickTime，
+        // macOS 是 [NSEvent doubleClickInterval]（读不到才退回 500ms）。
+        var ms = OperatingSystem.IsMacOS()
+            ? MacOsWindowInterop.DoubleClickIntervalMs()
+            : (int)DesktopNative.GetDoubleClickTime();
+        if (ms <= 0) ms = 500;
         var target = DataContext as DesktopZoneVm;
         _clickTimer = DispatcherTimer.RunOnce(() =>
         {

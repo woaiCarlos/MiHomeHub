@@ -357,9 +357,23 @@ bash build/macos/package-macos.sh \
   多屏时那就是第二屏的边角，卡片还会有一半露在屏幕外（用户反馈：分区跑到第二屏、
   贴边还超出屏幕）。老配置里的落位会一次性搬回主屏
   （`Services/DesktopGroupStore.cs` 的 `MigratePlacement`，靠 `PlacementVersion` 保证只搬一次）。
-- **卡片配色**：macOS 没有 Windows 那种系统级磨砂，窗口级 `AcrylicBlur` 会铺满整个窗口矩形
-  （圆角处露黑、底色被压偏）。所以 macOS 侧统一用透明窗口 + 不透明卡片底色
-  （`Services/DesktopPalette.cs` 里按不透明区间取色），观感接近 Windows 的玻璃卡。
+- **卡片配色与毛玻璃**：Windows 用 DWM 的窗口级亚克力 + DWM 圆角；macOS 的 `AcrylicBlur`
+  在 Avalonia 11.3.9 里**其实是没启用的**（它建出来的 `NSVisualEffectView` 一直是隐藏的），
+  所以这里**自建一个效果层**：在窗口的 `contentView` 里插一个 `NSVisualEffectView`
+  （BehindWindow 混合 + HUDWindow 材质 + Active 状态），再用 `contentView.layer` 的
+  `cornerRadius=8` + `masksToBounds` 把它和卡片一起裁成圆角
+  （`Services/MacOS/MacOsWindowInterop.cs` 的 `SetDesktopBlur` / `RoundContentCorners`）。
+  卡片底色的浓度滑杆也恢复成和 Windows 同一套半透区间（`Services/DesktopPalette.cs`）。
+- **桌面卡片能拖**：macOS 以前用 AppKit 原生拖窗，但贴桌面的窗不是前台 App 的 key window，
+  原生拖窗对非激活窗口不生效 → 卡片拖不动。现在两端**同一套逻辑**：按下记起点、
+  过了 4 像素阈值才算拖动，之后按屏幕光标位移推窗口（`Views/DesktopGroupView.axaml.cs`），
+  macOS 上光标、窗口坐标都是「点」，单位天然一致，不用换算。
+- **点桌面卡片不抢焦点**：Windows 靠 `WS_EX_NOACTIVATE`；macOS 没有直接对应的窗口样式位，
+  这里在运行时给窗口类加一个子类，覆写 `canBecomeKeyWindow` / `canBecomeMainWindow` 返回否
+  （`Services/MacOS/MacOsWindowInterop.cs` 的 `MakeNonActivating`）→ 点卡片不会把别的 App 顶到前台。
+- **桌面浮层压在卡片之上**：菜单 / 外观 / 重命名 / 音量 / 音箱 / 空调这些浮层在 Windows 上是置顶窗口，
+  macOS 上原来和「钉住的卡片」是同一层（浮层级），会被卡片盖住；现在浮层单独抬到
+  `NSWindowLevelForKey(.statusPanel)` 一层（`Services/DesktopHost.cs` 的 `RaisePopup`）。
 - **桌面分区卡片显隐**：Windows 用 `WH_MOUSE_LL` 全局钩子 + 跨进程读 Explorer 的
   `SysListView32` 判断落点是不是桌面空白，支持双击桌面空白处收起/呼出；
   macOS 上双击做不到——监听双击要用 `CGEventTap`，需要辅助功能权限，而本项目自签分发、
@@ -394,8 +408,8 @@ bash build/macos/package-macos.sh \
   macOS 版的发布仓库是 <https://github.com/woaiCarlos/MiHomeHub>（上游仓库还没有 macOS 流水线），
   可用环境变量 `MIHOMEHUB_UPDATE_REPO` 指向别的仓库。
   未公证的包更新后同样要重新放行一次（Gatekeeper 每次都问）。
-  当前 macOS 发布是 tag `v1.0.11-macos.1`（标签指向的提交就是这份二进制的构建来源）：
-  <https://github.com/woaiCarlos/MiHomeHub/releases/tag/v1.0.11-macos.1>
+  当前 macOS 发布是 tag `v1.0.12-macos.1`（标签指向的提交就是这份二进制的构建来源）：
+  <https://github.com/woaiCarlos/MiHomeHub/releases/tag/v1.0.12-macos.1>
   （清单地址 `releases/latest/download/update-macos-<rid>.json`）。
 - **更新说明的来源**：macOS 清单里的 `notes` 取自仓库内的 `build/macos/release-notes-macos.md`
   （根目录 `update.json` 是 Windows 版的清单，不能拿来填 macOS 的说明）。
@@ -432,5 +446,5 @@ macOS 上**触发**设备全局快捷键走 Carbon 的系统全局热键，**不
 macOS 版是同一个 GPL-3.0-only 项目的移植，**继承 GPL-3.0-only**，不附加任何额外限制：
 分发 macOS 版可执行文件时，同样按 GPL-3.0 第 6 节提供对应版本的完整源代码
 （仓库 <https://github.com/woaiCarlos/MiHomeHub>，macOS 移植分支 `comet/macos-avalonia-port`，
-以 Git 标签固定对应版本，如 macOS 发布 `v1.0.11-macos.1`；标签上的源码即该二进制的构建来源），
+以 Git 标签固定对应版本，如 macOS 发布 `v1.0.12-macos.1`；标签上的源码即该二进制的构建来源），
 并随包附带 `LICENSE`、`NOTICE`、`THIRD-PARTY-NOTICES.md`。
