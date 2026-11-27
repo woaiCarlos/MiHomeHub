@@ -228,6 +228,27 @@ public partial class MainViewModel : ObservableObject
     /// <summary>双击桌面空白处显示 / 隐藏所有桌面分区卡片。</summary>
     [ObservableProperty] private bool _doubleClickDesktopToggles = AppSettingsStore.DoubleClickDesktopToggles;
 
+    /// <summary>
+    /// 桌面分区卡片「显示 / 隐藏」的全局快捷键组合。
+    /// macOS 上用 Carbon 注册（免辅助功能权限）；Windows 上保留双击桌面的方式。
+    /// </summary>
+    [ObservableProperty] private string _desktopToggleHotkey = AppSettingsStore.DesktopToggleHotkey;
+
+    /// <summary>设置页里可选的快捷键组合（macOS 用 Carbon 注册，只需要系统级全局热键，不需要辅助功能权限）。</summary>
+    public IReadOnlyList<string> DesktopToggleHotkeyOptions { get; } = new[]
+    {
+        "Alt+Cmd+D",
+        "Alt+Cmd+H",
+        "Ctrl+Alt+D",
+        "Ctrl+Alt+H",
+        "Alt+Cmd+1",
+        "Alt+Cmd+2",
+        "Ctrl+Shift+F12"
+    };
+
+    /// <summary>是否 macOS（桌面双击要辅助功能权限，macOS 上换成全局快捷键）。</summary>
+    public bool IsMacOsPlatform => OperatingSystem.IsMacOS();
+
     /// <summary>鼠标移入折叠的桌面分区时自动展开。</summary>
     [ObservableProperty] private bool _hoverExpand = AppSettingsStore.HoverExpandEnabled;
 
@@ -833,6 +854,18 @@ public partial class MainViewModel : ObservableObject
     {
         AppSettingsStore.SetDoubleClickDesktopToggles(value);
         Log(value ? "已开启双击桌面隐藏组件" : "已关闭双击桌面隐藏组件");
+    }
+
+    partial void OnDesktopToggleHotkeyChanged(string value)
+    {
+        AppSettingsStore.SetDesktopToggleHotkey(value);
+        if (OperatingSystem.IsMacOS())
+        {
+            var ok = Services.MacOS.MacOsCarbonHotkey.TryRegister(value);
+            Log(ok
+                ? (string.IsNullOrEmpty(value) ? "已取消桌面组件快捷键" : $"桌面组件快捷键已设为 {value}")
+                : $"快捷键 {value} 注册失败（可能已被其它程序占用）");
+        }
     }
 
     partial void OnHoverExpandChanged(bool value)

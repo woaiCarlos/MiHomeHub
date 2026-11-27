@@ -216,7 +216,7 @@
                             <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
                                           IsChecked="{Binding DesktopAcZone}" />
                         </Grid>
-                        <Grid ColumnDefinitions="Auto,*,Auto">
+                        <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding !IsMacOsPlatform}">
                             <Border Classes="SetIc" Background="{DynamicResource GreenSoftBrush}">
                                 <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
                                     <Panel Width="24" Height="24">
@@ -232,6 +232,24 @@
                             </StackPanel>
                             <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
                                           IsChecked="{Binding DoubleClickDesktopToggles}" />
+                        </Grid>
+                        <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding IsMacOsPlatform}">
+                            <Border Classes="SetIc" Background="{DynamicResource GreenSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource GreenBrush}" Data="{StaticResource GeoMax}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="桌面组件快捷键" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="按下这个组合键快速收起 / 恢复所有桌面卡片。macOS 全局快捷键，不需要辅助功能权限"
+                                           Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ComboBox Grid.Column="2" VerticalAlignment="Center" Width="160"
+                                      ItemsSource="{Binding DesktopToggleHotkeyOptions}"
+                                      SelectedItem="{Binding DesktopToggleHotkey}" />
                         </Grid>
                         <Grid ColumnDefinitions="Auto,*,Auto">
                             <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">

@@ -95,7 +95,10 @@ internal static class DesktopPalette
         var t = density / MaxDensity;
 
         if (IsLight(look)) return PaperBase + (PaperMax - PaperBase) * t;
-        if (look.Glass) return density;
+        // macOS 没有真正的背景模糊（窗口级 AcrylicBlur 会铺满窗口矩形、收不住圆角，已停用），
+        // 玻璃档只剩一层很透的色块压在壁纸上 → 文字看不清、颜色全偏（用户反馈「所有颜色显示不对」）。
+        // 所以 macOS 一律走「不透明」那一档：底色自己扛对比度，观感与 Windows 关掉毛玻璃时一致。
+        if (look.Glass && !OperatingSystem.IsMacOS()) return density;
         return OpaqueBase + (OpaqueMax - OpaqueBase) * t;
     }
 

@@ -64,8 +64,12 @@ public class CustomWindow : Window
     /// <summary>当前生效的圆角：最大化归零。</summary>
     public double EffectiveCornerRadius => IsSurfaceMaximized ? 0d : SurfaceCornerRadius;
 
-    /// <summary>当前生效的留白：最大化归零。</summary>
-    public double EffectiveShadowMargin => IsSurfaceMaximized ? 0d : ShadowMargin;
+    /// <summary>
+    /// 当前生效的留白：最大化归零。
+    /// macOS 上也没有 DWM 那种自带阴影，留白只剩下一圈透明空隙（用户反馈「整个界面外圈有一圈看不见的外框」），
+    /// 所以 macOS 直接不留白：卡片贴窗口边，缩放带也跟着贴到窗口边缘。
+    /// </summary>
+    public double EffectiveShadowMargin => IsSurfaceMaximized || OperatingSystem.IsMacOS() ? 0d : ShadowMargin;
 
     public CustomWindow()
     {
@@ -161,6 +165,7 @@ public class CustomWindow : Window
     private MacResizeEdge _macEdge = MacResizeEdge.None;
     private Point _macPressPoint;          // 按下时的客户区坐标（DIP）
     private PixelPoint _macResizeOrigin;   // 按下时的窗口原点（macOS 上是逻辑点）
+    private PixelPoint _macAppliedOrigin;  // 上一次拖拽真正写进去的窗口原点
     private double _macResizeStartWidth;
     private double _macResizeStartHeight;
 
@@ -178,6 +183,7 @@ public class CustomWindow : Window
         // 否则第一次动鼠标就会把尺寸改成「起点尺寸 + 指针在窗口里的偏移」，窗口当场跳一下。
         _macPressPoint = e.GetPosition(this);
         _macResizeOrigin = Position;
+        _macAppliedOrigin = Position;
         _macResizeStartWidth = Width;
         _macResizeStartHeight = Height;
         e.Pointer.Capture(this);
@@ -188,11 +194,12 @@ public class CustomWindow : Window
     {
         if (!_macResizing || _macEdge == MacResizeEdge.None) return;
 
-        // 位移量取客户区坐标之差（DIP）。macOS 上 1 DIP == 1 逻辑点，
-        // 与 Position（macOS 上也是逻辑点）同一单位，可以直接相加。
+        // 位移量不能直接取客户区坐标之差：拖左边 / 上边时窗口自己也在移动，
+        // 客户区原点跟着走，指针的相对坐标会跟着反向漂移 —— 越拖越离谱（用户反馈「疯狂抖动」）。
+        // 指针在屏幕上的位置才是稳的：客户区差 + 窗口原点变化量 = 真实位移。
         var current = e.GetPosition(this);
-        var dx = current.X - _macPressPoint.X;
-        var dy = current.Y - _macPressPoint.Y;
+        var dx = (current.X - _macPressPoint.X) + (_macAppliedOrigin.X - _macResizeOrigin.X);
+        var dy = (current.Y - _macPressPoint.Y) + (_macAppliedOrigin.Y - _macResizeOrigin.Y);
 
         var minWidth = MinWidth > 0 ? MinWidth : 1;
         var minHeight = MinHeight > 0 ? MinHeight : 1;
@@ -221,7 +228,10 @@ public class CustomWindow : Window
 
         Width = width;
         Height = height;
-        Position = new PixelPoint((int)Math.Round(x), (int)Math.Round(y));
+        var appliedX = (int)Math.Round(x);
+        var appliedY = (int)Math.Round(y);
+        Position = new PixelPoint(appliedX, appliedY);
+        _macAppliedOrigin = new PixelPoint(appliedX, appliedY);
         e.Handled = true;
     }
 
@@ -241,14 +251,15 @@ public class CustomWindow : Window
         var band = Math.Max(ResizeBand, 1d);
         var client = ClientSize;
         if (client.Width <= 0 || client.Height <= 0) return MacResizeEdge.None;
-        // 留白为 0（最大化）时卡片贴着窗口边，没有边缘缩放带
-        if (margin <= 0d) return MacResizeEdge.None;
+        // 最大化时没有边缘可拖（卡片铺满工作区）。
+        if (IsSurfaceMaximized) return MacResizeEdge.None;
 
         // 卡片是放在客户区里的（RootSurface 的 Margin = margin），
         // 缩放带要贴着卡片边缘，和 Windows 版 HitTest 的几何完全一致：
         //   左边缘在 margin 处，右边缘在 client.Width - margin 处，
         //   带宽 band 骑在边缘上（边缘 -band ~ 边缘 +band）。
         // 之前写成「0 ~ margin+band」整条留白都算边，位置和 Windows 版对不上。
+        // macOS 上去掉留白后 margin = 0，缩放带自然落到窗口四边（客户区 0 ~ band）。
         var left = margin;
         var right = client.Width - margin;
         var top = margin;

@@ -39,6 +39,15 @@ internal static class MacOsWindowInterop
     public const long DesktopWindowLevel = -2147483623;
 
     /// <summary>
+    /// 桌面图标层：<c>kCGDesktopIconWindowLevel</c>（= AppKit 的 <c>NSDesktopIconWindowLevel</c>）。
+    /// 访达的桌面图标窗就在这一层，而且是<b>铺满整块屏幕</b>的：
+    /// 卡片停在 <see cref="DesktopWindowLevel"/> 会被它整个盖住 → 点不动、拖不动
+    /// （本机实测访达桌面窗 layer = -2147483603）。抬到图标层后卡片才真正可交互，
+    /// 同时仍然低于普通应用窗口（level 0），视觉上依旧「贴在桌面上」。
+    /// </summary>
+    public const long DesktopIconWindowLevel = -2147483603;
+
+    /// <summary>
     /// 浮层：<c>kCGFloatingWindowLevel</c>（= <c>NSWindowLevelForKey(.floating)</c>），
     /// 对应 Windows 的 HWND_TOPMOST（标题栏图钉态）。
     /// </summary>
@@ -68,9 +77,17 @@ internal static class MacOsWindowInterop
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     private static extern void objc_msgSend_long(nint self, nint sel, long arg);
 
-    /// <summary>参数为 BOOL（1 字节）的 objc 消息（setIgnoresMouseEvents:）。</summary>
+    /// <summary>参数为 BOOL（1 字节）的 objc 消息（setIgnoresMouseEvents: / setOpaque:）。</summary>
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     private static extern void objc_msgSend_bool(nint self, nint sel, byte arg);
+
+    /// <summary>参数为对象指针的 objc 消息（setBackgroundColor:）。</summary>
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern void objc_msgSend_obj(nint self, nint sel, nint arg);
+
+    /// <summary>取 objc 类对象（NSColor 等）。</summary>
+    [DllImport(ObjC, EntryPoint = "objc_getClass")]
+    private static extern nint objc_getClass([MarshalAs(UnmanagedType.LPUTF8Str)] string name);
 
     /// <summary>
     /// 取 TopLevel 对应的 NSWindow 指针。取不到返回 false，调用方走降级路径。
@@ -155,6 +172,38 @@ internal static class MacOsWindowInterop
 
     /// <summary>贴到壁纸层（kCGDesktopWindowLevel）。</summary>
     public static void SetDesktopLevel(TopLevel top) => SetLevel(top, DesktopWindowLevel);
+
+    /// <summary>
+    /// 贴到桌面图标层（kCGDesktopIconWindowLevel）：比壁纸层高一层，刚好压过铺满全屏的访达桌面窗，
+    /// 卡片才能真正收到点击与拖拽；又仍然低于普通应用窗口，不会盖住正在用的 App。
+    /// </summary>
+    public static void SetDesktopIconLevel(TopLevel top) => SetLevel(top, DesktopIconWindowLevel);
+
+    /// <summary>
+    /// 把原生窗口背景改成「透明 + 非不透明」。
+    /// Avalonia 只保证自己的绘制层透明，NSWindow 自身的背景色默认仍可能画出一块不透明底
+    /// （自绘圆角卡片四周会露出黑边）。这里显式 setBackgroundColor: clearColor + setOpaque: NO。
+    /// </summary>
+    public static void MakeTransparent(TopLevel top)
+    {
+        if (!TryGetNativeWindow(top, out var win)) return;
+        try
+        {
+            var colorClass = objc_getClass("NSColor");
+            if (colorClass != nint.Zero)
+            {
+                var clear = objc_msgSend_ptr(colorClass, sel_registerName("clearColor"));
+                if (clear != nint.Zero)
+                    objc_msgSend_obj(win, sel_registerName("setBackgroundColor:"), clear);
+            }
+
+            objc_msgSend_bool(win, sel_registerName("setOpaque:"), 0);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[mac] MakeTransparent 失败: {ex.Message}");
+        }
+    }
 
     /// <summary>浮到普通窗口之上（kCGFloatingWindowLevel，对应标题栏图钉）。</summary>
     public static void SetFloatingLevel(TopLevel top) => SetLevel(top, FloatingWindowLevel);

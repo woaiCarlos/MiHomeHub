@@ -276,9 +276,13 @@ public partial class DesktopGroupWindow : Window
         // 磨砂 / 主题
         ApplyChromeMac();
 
-        // 贴壁纸层 + 桌面空间行为
+        // 贴桌面 + 桌面空间行为
         MacOsWindowInterop.SetCollectionBehavior(this);
-        MacOsWindowInterop.SetDesktopLevel(this);
+        // 抬到桌面图标层：访达桌面窗（kCGDesktopIconWindowLevel）铺满整块屏幕，
+        // 停在壁纸层会被它整个盖住 → 卡片点不动、拖不动（本机实测访达桌面窗 layer=-2147483603）。
+        MacOsWindowInterop.SetDesktopIconLevel(this);
+        // 原生窗口背景改成透明 + 非不透明，否则自绘圆角四周会露出黑边。
+        MacOsWindowInterop.MakeTransparent(this);
 
         // 上次退出前钉住的分区：开机直接回到浮层
         if (_vm.IsTopmost)
@@ -345,10 +349,12 @@ public partial class DesktopGroupWindow : Window
         var variant = DesktopPalette.IsLight(look) ? ThemeVariant.Light : ThemeVariant.Dark;
         if (RequestedThemeVariant != variant) RequestedThemeVariant = variant;
 
-        // TransparencyLevelHint 是只读列表属性，必须整体重新赋值
-        TransparencyLevelHint = look.Glass
-            ? new[] { WindowTransparencyLevel.AcrylicBlur }
-            : new[] { WindowTransparencyLevel.Transparent };
+        // TransparencyLevelHint 是只读列表属性，必须整体重新赋值。
+        // macOS 上不用 AcrylicBlur：它对应 NSVisualEffectView，是一块<b>铺满窗口矩形</b>的材质，
+        // 自绘圆角收不住它 —— 四角会露出黑边（用户反馈「四个角显示黑边」），底色也会被材质压偏。
+        // 统一用 Transparent：背景完全交给 XAML 的 CardBrush 画，配色才可控。
+        TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
+        MacOsWindowInterop.MakeTransparent(this);
     }
 
     /// <summary>
@@ -892,7 +898,9 @@ public partial class DesktopGroupWindow : Window
     public void UpdateResize()
     {
         if (!_resizing || !CursorPosition.TryGet(out var p)) return;
-        var scale = RenderScaling <= 0 ? 1 : RenderScaling;
+        // Windows：光标是物理像素、Width 是 DIP，要除以缩放比；Position 同样是物理像素，所以回写时再乘回去。
+        // macOS：光标（CGEventGetLocation）、Width、Position 全是「点」，同一个单位，换算会把速度搞错一倍。
+        var scale = OperatingSystem.IsMacOS() ? 1 : (RenderScaling <= 0 ? 1 : RenderScaling);
 
         if (!_resizeFromLeft)
         {

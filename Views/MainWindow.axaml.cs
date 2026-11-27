@@ -58,8 +58,12 @@ public partial class MainWindow : CustomWindow
         _deferInitialContent = deferInitialContent;
         InitializeComponent();
         // 窗口矩形包含投影留白，最小尺寸同步加上，保证正文最小可用宽度不缩水
-        MinWidth += ShadowMargin * 2;
-        MinHeight += ShadowMargin * 2;
+        // macOS 上不留白（EffectiveShadowMargin = 0），也就不需要补这段。
+        if (!OperatingSystem.IsMacOS())
+        {
+            MinWidth += ShadowMargin * 2;
+            MinHeight += ShadowMargin * 2;
+        }
         RefreshSurfaceGeometry();
         // 任务栏图标要在建任务栏按钮之前就位，否则会永久空白
         WindowIconHelper.Apply(this);

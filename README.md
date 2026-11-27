@@ -325,18 +325,28 @@ bash build/macos/package-macos.sh \
   并计算新尺寸与位置。最小化时 macOS 侧保留主界面树（Windows 侧会卸下内容省内存），
   避免从 Dock 还原后主界面空白。
 - **桌面分区卡片**：Windows 靠 `SetWindowLongPtr(GWL_HWNDPARENT)` 把窗口挂到桌面层（Progman），
-  macOS 没有这层机制，改用 AppKit 把窗口的 `level` 设为 `kCGDesktopWindowLevel`
+  macOS 没有这层机制，改用 AppKit 把窗口的 `level` 设为 `kCGDesktopIconWindowLevel`
   并设 `NSWindowCollectionBehaviorStationary | CanJoinAllSpaces | IgnoresCycle`
-  （`Services/MacOS/MacOsWindowInterop.cs`），效果一致：卡片贴在壁纸层、不参与窗口切换。
+  （`Services/MacOS/MacOsWindowInterop.cs`），效果一致：卡片贴在桌面图标层、不参与窗口切换。
+  之所以不用更低的壁纸层（`kCGDesktopWindowLevel`）：访达的桌面窗口就在壁纸层之上、还铺满整块
+  屏幕，卡片停在壁纸层会被它整个盖住 → 点不动、拖不动；抬到同一个图标层后卡片在访达之前，
+  才能正常接收鼠标。
   代价是需要自己维护层级——Avalonia 在 macOS 后端没有公开的置顶 API，切换「置顶/贴底」时
   直接改 `NSWindow.level`（不设 Avalonia 的 `Topmost`，否则会被 Avalonia 覆盖回去）。
-- **双击桌面空白处收起/呼出**：Windows 用 `WH_MOUSE_LL` 全局钩子 + 跨进程读 Explorer 的
-  `SysListView32` 判断落点是不是桌面空白；macOS 没有 Explorer 这层结构，改用 `CGEventTap`
-  监听鼠标按下 + `CGWindowListCopyWindowInfo` 判断落点是否在 Finder 的桌面窗口上
-  （`Services/MacOS/MacOsDoubleClickWatcher.cs`）。**需要辅助功能权限**：没授权时这一项失效，
-  卡片本身照常显示；授权方式见下文。
-- **全局快捷键**：Windows 用 `WH_KEYBOARD_LL`；macOS 用 `CGEventTap` 监听键盘
-  （`Services/MacOS/MacOsHotkeyService.cs`），同样需要辅助功能权限。
+  卡片圆角靠 Avalonia 自己裁剪，原生窗口背景同时设成 clear + 非不透明（`MakeTransparent`），
+  否则窗口矩形会露出一圈黑边。
+- **卡片配色**：macOS 没有 Windows 那种系统级磨砂，窗口级 `AcrylicBlur` 会铺满整个窗口矩形
+  （圆角处露黑、底色被压偏）。所以 macOS 侧统一用透明窗口 + 不透明卡片底色
+  （`Services/DesktopPalette.cs` 里按不透明区间取色），观感接近 Windows 的玻璃卡。
+- **桌面分区卡片显隐**：Windows 用 `WH_MOUSE_LL` 全局钩子 + 跨进程读 Explorer 的
+  `SysListView32` 判断落点是不是桌面空白，支持双击桌面空白处收起/呼出；
+  macOS 上双击做不到——监听双击要用 `CGEventTap`，需要辅助功能权限，而本项目自签分发、
+  每次重编译签名都变，系统会把新程序当成另一个应用 → 授权被重置。
+  所以 macOS 改成**菜单栏开关 + 全局快捷键**：菜单栏图标里有「显示-隐藏桌面组件」，
+  快捷键默认 `Alt+Cmd+D`（设置 → 桌面组件里可改），用 Carbon 的 `RegisterEventHotKey`
+  注册（`Services/MacOS/MacOsCarbonHotkey.cs`）——系统级全局热键，**不需要任何授权**。
+- **全局快捷键（设备触发）**：Windows 用 `WH_KEYBOARD_LL`；macOS 用 `CGEventTap` 监听键盘
+  （`Services/MacOS/MacOsHotkeyService.cs`），需要辅助功能权限。
 - **匿名统计**：`Services/Telemetry/TelemetryService.cs` 在 macOS 上照常发送，只是「是否在前台」
   的判断从 Win32 前台窗口换成了 `NSWorkspace.frontmostApplication`。
 - **内存整理**：Windows 收缩工作集用 `SetProcessWorkingSetSize`，macOS 换用
@@ -356,15 +366,16 @@ bash build/macos/package-macos.sh \
   避开 MSBuild 增量缓存导致 deps.json 不再生成、publish 报 MSB3030 的坑。
 - **公证**：没有付费 Apple Developer ID 时默认不公证，也不做 stapling。
 
-### 辅助功能权限（全局快捷键 / 双击桌面）
+### 辅助功能权限（设备全局快捷键）
 
-macOS 上这两个功能靠 `CGEventTap` 监听系统输入，必须授权辅助功能权限：
+macOS 上「设备触发」的全局快捷键靠 `CGEventTap` 监听系统输入，必须授权辅助功能权限：
 
 1. 首次触发时系统会弹窗询问，选「打开系统设置 → 隐私与安全性 → 辅助功能」；
 2. 把 `MiHomeHub` 打开开关；
 3. **完全退出应用再重新启动**（权限在进程启动时读取）。
 
-没授权不会崩溃，只是这两个功能静默失效，其余功能（托盘、设备控制、桌面卡片、开机自启）照常。
+没授权不会崩溃，只是这一项静默失效，其余功能（托盘、设备控制、桌面卡片、开机自启、
+桌面卡片的显隐快捷键）照常 —— 桌面卡片的显隐快捷键走 Carbon，不依赖这个权限。
 
 ### 许可证
 

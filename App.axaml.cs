@@ -115,6 +115,10 @@ public partial class App : Application
             // 「一启动电脑就卡一下」）。晚挂的代价只是快捷键在开头一两秒内不响应。
             Dispatcher.UIThread.Post(() => InstallInputHooks(window), DispatcherPriority.ApplicationIdle);
 
+            // macOS：桌面分区卡片的显隐快捷键（Carbon 注册，不需要辅助功能权限）
+            if (OperatingSystem.IsMacOS())
+                InstallDesktopShortcut();
+
             // 预热默认字体：强制创建并缓存 GlyphTypeface，避免运行时每排版一次就新建一份
             // 导致 gen2 老生代累积大量字体对象（实测可达 100 MB+）
             try
@@ -146,6 +150,37 @@ public partial class App : Application
         Services.DesktopDoubleClickHook.Install();
         Services.GlobalHotkeyService.InstallHook();
         if (window.DataContext is MainViewModel vm) vm.SyncHotkeyHookState();
+    }
+
+    /// <summary>
+    /// macOS：注册「显示 / 隐藏桌面分区卡片」的全局快捷键。
+    ///
+    /// <para>
+    /// 桌面双击在 macOS 上做不了：监听双击要用 CGEventTap，那需要「辅助功能」授权，
+    /// 而本项目自签分发、每次重编译签名都变 → 系统把新程序当成另一个应用 → 授权被重置。
+    /// 改用 Carbon 的 <c>RegisterEventHotKey</c>：系统级全局热键，<b>不需要任何授权</b>，
+    /// 组合固定（设置页可从预设里挑）。
+    /// </para>
+    /// </summary>
+    private static void InstallDesktopShortcut()
+    {
+        Services.MacOS.MacOsCarbonHotkey.Pressed += combo =>
+        {
+            try
+            {
+                Services.DesktopLog.Write($"macOS 桌面组件快捷键触发 combo={combo}");
+                Services.DesktopHost.ToggleFromTray();
+            }
+            catch (Exception ex)
+            {
+                Services.DesktopLog.Write($"桌面组件快捷键处理失败: {ex.GetType().Name}: {ex.Message}");
+            }
+        };
+
+        var combo = Services.AppSettingsStore.DesktopToggleHotkey;
+        if (string.IsNullOrWhiteSpace(combo)) return;
+        if (!Services.MacOS.MacOsCarbonHotkey.TryRegister(combo))
+            Services.DesktopLog.Write($"桌面组件快捷键注册失败 combo={combo}（可能已被其它程序占用）");
     }
 
     /// <summary>托盘菜单打开的时刻：这段时间内不做「激活就弹窗」，免得用户点菜单时窗口自己冒出来。</summary>
