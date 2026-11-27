@@ -4,6 +4,7 @@
 using Avalonia;
 using Avalonia.Media;
 using MiHomeHub.Services;
+using MiHomeHub.Services.MacOS;
 using MiHomeHub.Services.Setup;
 using System;
 
@@ -160,8 +161,52 @@ internal sealed class Program
             SingleInstance.SignalShowMain();
             return;
         }
-        BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+        // macOS：先把显示器唤醒再初始化渲染管线。显示器处在睡眠/待机时，
+        // Avalonia.Native 的渲染计时器（CVDisplayLink）建不起来，平台初始化会直接抛
+        // “Avalonia.Native was not able to start the RenderTimer”（-6661），
+        // 应用在窗口创建之前就退出——用户看到的就是「双击 app 什么都没有」。
+        var displayWake = MacOsDisplayWake.BeginStartupWake();
+        try
+        {
+            StartAvaloniaWithRenderTimerRetry(args);
+        }
+        finally
+        {
+            if (displayWake)
+            {
+                // 唤醒断言留到首帧之后再放：唤醒生效有延迟，立刻释放可能赶不上。
+                _ = Task.Delay(TimeSpan.FromSeconds(12))
+                    .ContinueWith(_ => MacOsDisplayWake.EndStartupWake(), TaskScheduler.Default);
+            }
+        }
     }
+
+    /// <summary>
+    /// 启动 Avalonia。显示器还在睡眠时渲染计时器会起不来（CVDisplayLink 返回 -6661），
+    /// 这时唤醒显示器再重试，而不是带着未处理异常直接退出。
+    /// </summary>
+    private static void StartAvaloniaWithRenderTimerRetry(string[] args)
+    {
+        const int maxAttempts = 10;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+                return;
+            }
+            catch (InvalidOperationException ex) when (attempt < maxAttempts && IsRenderTimerFailure(ex))
+            {
+                MacOsDisplayWake.BeginStartupWake();
+                Console.Error.WriteLine(
+                    $"[startup] 渲染计时器启动失败（显示器可能处于睡眠），第 {attempt}/{maxAttempts} 次重试：{ex.Message}");
+                Thread.Sleep(800);
+            }
+        }
+    }
+
+    private static bool IsRenderTimerFailure(Exception ex) =>
+        ex.Message.Contains("RenderTimer", StringComparison.OrdinalIgnoreCase);
 
     // 渲染管线默认走显卡（AngleEgl + WinUIComposition），拖窗口和滚动不会再靠 CPU 逐帧重绘。
     // 代价是常驻 ANGLE/D3D 资源（同界面约多 119 MiB 私有提交）；要省内存可在设置里关掉硬件加速，
