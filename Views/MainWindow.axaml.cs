@@ -80,7 +80,11 @@ public partial class MainWindow : CustomWindow
         DataContextChanged += OnDataContextChanged;
 
         PositionChanged += (_, _) => QueueCaptureNormalBounds();
-        SizeChanged += (_, _) => QueueCaptureNormalBounds();
+        SizeChanged += (_, _) =>
+        {
+            EnforceSizeLimits();
+            QueueCaptureNormalBounds();
+        };
         Opened += (_, _) => ApplySavedPlacement();
         // 拖动结束的写盘挂在定时器上，关闭时补一次，避免最后一次变化随静默期丢掉
         Closing += OnClosing;
@@ -218,8 +222,10 @@ public partial class MainWindow : CustomWindow
         _savedPlacement = WindowPlacementStore.Load();
         if (_savedPlacement is not { } saved) return;
 
-        Width = Math.Max(saved.Width, MinWidth);
-        Height = Math.Max(saved.Height, MinHeight);
+        // 读回来的尺寸也要过一遍上限：历史布局里可能存着当年跑飞的值，
+        // 直接喂给平台会被 AppKit 裁一轮再被 Avalonia 放大回去。
+        Width = WindowSizeLimits.ClampWidth(saved.Width, MinWidth);
+        Height = WindowSizeLimits.ClampHeight(saved.Height, MinHeight);
         _normalSize = new Size(Width, Height);
     }
 
@@ -299,6 +305,16 @@ public partial class MainWindow : CustomWindow
         if (screen is null) return;
 
         var work = screen.WorkingArea;
+        // 工作区为空（屏幕对象刚失效 / 显示器热插拔的瞬态）时不能往下走：
+        // 一旦把尺寸设成 0，窗口会塌成 0×0，随后平台按最小尺寸回弹，
+        // 每弹一次就把最小尺寸加到窗口上（实测 1668 → 2648 → 3628 … 一路涨到几万），
+        // 最后 backing store 分配失败把进程带走 —— 也就是「点绿键进全屏就闪退」。
+        if (work.Width <= 0 || work.Height <= 0)
+        {
+            CrashLog.Write("window-maximize", new InvalidOperationException(
+                $"工作区无效，已放弃放大：{work}"));
+            return;
+        }
         var scaling = screen.Scaling <= 0 ? 1 : screen.Scaling;
 
         // 还有没落盘的普通边界就补上，最大化本身不记录；此后到退出最大化前不再写
@@ -309,12 +325,30 @@ public partial class MainWindow : CustomWindow
         // 先撤掉投影留白与圆角，再铺满工作区；否则窗口矩形里会留一圈透明边、四角露出桌面
         SetSurfaceMaximized(true);
         _maximizedPosition = work.Position;
-        _maximizedSize = new Size(work.Width / scaling, work.Height / scaling);
+        var maxW = WindowSizeLimits.ClampWidth(work.Width / scaling, MinWidth);
+        var maxH = WindowSizeLimits.ClampHeight(work.Height / scaling, MinHeight);
+        _maximizedSize = new Size(maxW, maxH);
         Position = _maximizedPosition;
         Width = _maximizedSize.Width;
         Height = _maximizedSize.Height;
         // 外层矩形再按物理像素钉死一次：正好铺满工作区，不多不少
         SetSurfaceBounds(work);
+        // 平台把窗口帧读回来时偶尔会把物理像素当逻辑点（尺寸凭空放大）。
+        // 下一拍核对一次，尺寸不对就钉回工作区，避免用户看到「窗口突然撑爆」。
+        Dispatcher.UIThread.Post(ReassertMaximizedBounds, DispatcherPriority.Background);
+    }
+
+    /// <summary>放大后复核尺寸：被平台读歪了就钉回工作区尺寸。</summary>
+    private void ReassertMaximizedBounds()
+    {
+        if (!_isMaximized || _maximizedSize.Width <= 0) return;
+        if (Math.Abs(Width - _maximizedSize.Width) <= 2 && Math.Abs(Height - _maximizedSize.Height) <= 2) return;
+        var w = WindowSizeLimits.ClampWidth(_maximizedSize.Width, MinWidth);
+        var h = WindowSizeLimits.ClampHeight(_maximizedSize.Height, MinHeight);
+        CrashLog.Write("window-maximize", new InvalidOperationException(
+            $"放大后尺寸被读歪，已钉回：{Width}x{Height} → {w}x{h}"));
+        Width = w;
+        Height = h;
     }
 
     /// <summary>
@@ -334,9 +368,12 @@ public partial class MainWindow : CustomWindow
         _isMaximized = false;
         if (_hasNormalBounds)
         {
+            // 还原用的普通边界同样要夹上限：它可能来自当年跑飞的那次拖拽
+            var restoreW = WindowSizeLimits.ClampWidth(_normalSize.Width, MinWidth);
+            var restoreH = WindowSizeLimits.ClampHeight(_normalSize.Height, MinHeight);
             Position = _normalPosition;
-            Width = _normalSize.Width;
-            Height = _normalSize.Height;
+            Width = restoreW;
+            Height = restoreH;
             // macOS 的落位单位是逻辑点（Screen.Scaling 恒为 1），拿不到屏时也不能退回
             // 窗口的 RenderScaling（Retina 上是 2），否则尺寸会被放大一倍。
             var scale = Screens.ScreenFromPoint(_normalPosition)?.Scaling
@@ -348,6 +385,17 @@ public partial class MainWindow : CustomWindow
         }
         // 尺寸先回到普通边界再放回留白，避免还原瞬间卡片被工作区裁一圈
         SetSurfaceMaximized(false);
+        // 同样复核一次：还原后尺寸被平台读歪的话钉回普通边界
+        if (_hasNormalBounds)
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_isMaximized) return;
+                        var w = WindowSizeLimits.ClampWidth(_normalSize.Width, MinWidth);
+                var h = WindowSizeLimits.ClampHeight(_normalSize.Height, MinHeight);
+                if (Math.Abs(Width - w) <= 2 && Math.Abs(Height - h) <= 2) return;
+                Width = w;
+                Height = h;
+            }, DispatcherPriority.Background);
     }
 
     /// <summary>
@@ -464,6 +512,44 @@ public partial class MainWindow : CustomWindow
             Vm?.ResumePolling();
             if (WindowState != WindowState.Maximized) return;
 
+            if (OperatingSystem.IsMacOS())
+            {
+                // macOS：自己把窗口帧铺到工作区后，系统会认为窗口已经「zoom」，
+                // Avalonia 随即把 WindowState 报成 Maximized。
+                // 这时绝不能反手设回 Normal —— 原生窗口会被 unzoom 成 0×0，
+                // 接着平台按最小尺寸回弹，每回弹一次就把最小尺寸加到窗口上
+                // （实测 1668 → 2648 → 3628 … 一路涨到上万），
+                // 最后 backing store 分配失败，进程直接闪退（用户报「点绿键进全屏就闪退」）。
+                // 这里只认下这个状态：铺满工作区本来就是我们想要的效果。
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (WindowState != WindowState.Maximized) return;
+                    if (!_isMaximized)
+                    {
+                        // 只有当窗口确实铺满了某块屏的工作区时才认下这个「最大化」状态；
+                        // 否则是还原之后平台残留的旧状态，认下会把窗口又拽回去铺满。
+                        var zoomed = false;
+                        foreach (var s in Screens.All)
+                        {
+                            var work = s.WorkingArea;
+                            if (work.Width <= 0 || work.Height <= 0) continue;
+                            if (Math.Abs(Width - work.Width) <= 2 && Math.Abs(Height - work.Height) <= 2)
+                            {
+                                zoomed = true;
+                                break;
+                            }
+                        }
+                        if (!zoomed) return;
+                        CaptureNormalBounds();
+                        _isMaximized = true;
+                        _maximizedPosition = Position;
+                        _maximizedSize = new Size(Width, Height);
+                    }
+                    ReassertMaximizedBounds();
+                }, DispatcherPriority.Background);
+                return;
+            }
+
             Dispatcher.UIThread.Post(() =>
             {
                 if (WindowState != WindowState.Maximized) return;
@@ -471,6 +557,24 @@ public partial class MainWindow : CustomWindow
                 MaximizeToWorkArea();
             }, DispatcherPriority.Background);
         }
+    }
+
+    /// <summary>
+    /// 尺寸的兜底闸门：任何路径（拖边、平台回读、还原）把窗口撑得超过上限时，
+    /// 立刻拉回上限。macOS 上超大的窗口帧会被 AppKit 裁一轮、再被 Avalonia 当成逻辑点读回来，
+    /// 一来一回就放大一轮，最后 backing store 分配失败把进程带走（用户报「点绿键进全屏就闪退」）。
+    /// </summary>
+    private void EnforceSizeLimits()
+    {
+        if (double.IsNaN(Width) || double.IsNaN(Height)) return;
+        if (Width <= WindowSizeLimits.MaxExtent && Height <= WindowSizeLimits.MaxExtent) return;
+
+        var w = WindowSizeLimits.ClampWidth(Width, MinWidth);
+        var h = WindowSizeLimits.ClampHeight(Height, MinHeight);
+        CrashLog.Write("window-size", new InvalidOperationException(
+            $"窗口尺寸超出上限，已拉回：{Width}x{Height} → {w}x{h}"));
+        Width = w;
+        Height = h;
     }
 
     /// <summary>
@@ -495,6 +599,8 @@ public partial class MainWindow : CustomWindow
         if (_isMaximized && IsOnMaximizedBounds()) return;
         _isMaximized = false;
         if (double.IsNaN(Width) || Width <= 0 || double.IsNaN(Height) || Height <= 0) return;
+        // 离谱的尺寸不进「普通边界」：否则它会被还原时原样写回平台，继续滚雪球
+        if (!WindowSizeLimits.IsSane(Width, Height)) return;
         // 借用别的屏期间用户自己挪了窗口 = 重新安家，此后这个位置就是它的家，照旧写盘
         if (_isExiled && Position != _exiledPosition) _isExiled = false;
         _normalPosition = Position;
@@ -572,7 +678,7 @@ public partial class MainWindow : CustomWindow
     // 行为上等同原生 mac 里「不支持全屏的窗口按绿键放大」。
     private void OnMacZoomClick(object? sender, RoutedEventArgs e) => ToggleMaximize();
 
-    private void ToggleMaximize()
+    internal void ToggleMaximize()
     {
         if (_isMaximized)
         {

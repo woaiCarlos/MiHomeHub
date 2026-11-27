@@ -154,9 +154,13 @@ internal sealed class Program
             return;
         }
 
+        // 窗口尺寸自检（--self-test）：要开真窗口做回归，但不碰单实例互斥体，
+        // 否则用户正开着应用时自检会被顶掉、只留下一个唤起信号。
+        var isSelfTest = args.Any(a => string.Equals(a, "--self-test", StringComparison.OrdinalIgnoreCase));
+
         // 单实例：已有常驻进程时唤起它的主界面，自己直接退出
         // 安装界面是独立任务，不抢主程序互斥体（否则托盘实例会把它顶回去）
-        if (!SetupEntry.Active && !SingleInstance.TryAcquire())
+        if (!isSelfTest && !SetupEntry.Active && !SingleInstance.TryAcquire())
         {
             SingleInstance.SignalShowMain();
             return;

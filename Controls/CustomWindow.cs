@@ -128,9 +128,12 @@ public class CustomWindow : Window
         // macOS 没有 Win32 外层矩形概念，用 Avalonia 的位置 + 客户区尺寸等价表达
         if (!OperatingSystem.IsWindows())
         {
+            // 空矩形会把窗口塌成 0×0，之后平台按最小尺寸回弹会一路把尺寸放大
+            if (bounds.Width <= 0 || bounds.Height <= 0) return;
             Position = new PixelPoint(bounds.X, bounds.Y);
-            Width = bounds.Width;
-            Height = bounds.Height;
+            // 同样过上限闸门：外层矩形一旦离谱，平台裁帧后会被当成逻辑点读回来
+            Width = Services.WindowSizeLimits.ClampWidth(bounds.Width, 1);
+            Height = Services.WindowSizeLimits.ClampHeight(bounds.Height, 1);
             return;
         }
 
@@ -244,7 +247,6 @@ public class CustomWindow : Window
 
         var minWidth = MinWidth > 0 ? MinWidth : 1;
         var minHeight = MinHeight > 0 ? MinHeight : 1;
-
         var width = _macResizeStartWidth;
         var height = _macResizeStartHeight;
         var x = (double)_macResizeOrigin.X;
@@ -266,6 +268,11 @@ public class CustomWindow : Window
         }
         if (_macEdge is MacResizeEdge.Bottom or MacResizeEdge.BottomLeft or MacResizeEdge.BottomRight)
             height = Math.Max(minHeight, _macResizeStartHeight + dy);
+
+        // 上限闸门：窗口一旦被撑到远超屏幕的大小，平台会裁帧、Avalonia 再把物理像素
+        // 当逻辑点读回来，尺寸一轮轮放大，最后分配 backing store 失败把进程带走。
+        width = Services.WindowSizeLimits.ClampWidth(width, minWidth);
+        height = Services.WindowSizeLimits.ClampHeight(height, minHeight);
 
         Width = width;
         Height = height;

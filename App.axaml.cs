@@ -40,8 +40,32 @@ public partial class App : Application
     public override void OnFrameworkInitializationCompleted()
     {
         RequestedThemeVariant = ThemeStore.CurrentVariant;
+        // 未处理异常的落盘兜底：没有它，macOS 上一次未捕获异常只会变成一条
+        // 「Abort trap: 6」崩溃报告，栈里全是没符号的托管地址，事后查不出原因。
+        InstallCrashLog();
         // 全局 ToolTip 形状：单行胶囊、换行改小圆角矩形（见 Controls/ToolTipShape.cs）
         Controls.ToolTipShape.Install();
+
+        // 窗口尺寸自检（--self-test）：开一个真窗口跑「放大 / 还原」回归，不进正常启动流程
+        if (Array.Exists(Environment.GetCommandLineArgs(),
+                argument => string.Equals(argument, "--self-test", StringComparison.OrdinalIgnoreCase)))
+        {
+            Dispatcher.UIThread.Post(async () =>
+            {
+                var code = 2;
+                try
+                {
+                    code = await Services.WindowSelfTest.RunAsync();
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("[self-test] EXCEPTION: " + ex);
+                }
+                Environment.Exit(code);
+            }, DispatcherPriority.Background);
+            base.OnFrameworkInitializationCompleted();
+            return;
+        }
         // 卡片投影偏好可能在启动前就是关闭状态，先落到资源再建窗口，避免首帧闪一下投影
         CardShadowScope.Apply(AppSettingsStore.CardShadow);
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
@@ -138,6 +162,7 @@ public partial class App : Application
             // macOS：桌面分区卡片的显隐快捷键（Carbon 注册，不需要辅助功能权限）
             if (OperatingSystem.IsMacOS())
                 InstallDesktopShortcut();
+
 
             // 预热默认字体：强制创建并缓存 GlyphTypeface，避免运行时每排版一次就新建一份
             // 导致 gen2 老生代累积大量字体对象（实测可达 100 MB+）
@@ -355,6 +380,28 @@ public partial class App : Application
     /// 于是只改 WindowState 会出现「点了 Dock，窗口闪一下又缩回去」。
     /// </para>
     /// </summary>
+    private static void InstallCrashLog()
+    {
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            Services.CrashLog.Write("AppDomain", e.ExceptionObject as Exception);
+
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            Services.CrashLog.Write("UnobservedTask", e.Exception);
+            e.SetObserved();
+        };
+
+        try
+        {
+            Dispatcher.UIThread.UnhandledException += (_, e) =>
+                Services.CrashLog.Write("UI", e.Exception);
+        }
+        catch
+        {
+            // 老版本 Avalonia 没有这个事件，记 AppDomain 的那份就够了
+        }
+    }
+
     private static void RestoreMainWindow(MainWindow main)
     {
         try
