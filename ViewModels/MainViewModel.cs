@@ -858,12 +858,20 @@ public partial class MainViewModel : ObservableObject
 
     partial void OnDesktopToggleHotkeyChanged(string value)
     {
+        // 下拉框在当前值不在候选里时会回写空串：这时候保持原样，别把用户的组合抹掉
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            var current = AppSettingsStore.DesktopToggleHotkey;
+            if (!string.IsNullOrEmpty(current)) DesktopToggleHotkey = current;
+            return;
+        }
+
         AppSettingsStore.SetDesktopToggleHotkey(value);
         if (OperatingSystem.IsMacOS())
         {
             var ok = Services.MacOS.MacOsCarbonHotkey.TryRegister(value);
             Log(ok
-                ? (string.IsNullOrEmpty(value) ? "已取消桌面组件快捷键" : $"桌面组件快捷键已设为 {value}")
+                ? $"桌面组件快捷键已设为 {value}"
                 : $"快捷键 {value} 注册失败（可能已被其它程序占用）");
         }
     }

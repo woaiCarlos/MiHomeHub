@@ -414,9 +414,30 @@ internal static class UpdateService
     private static string DefaultSetupName(string version) =>
         IsMacOs ? $"MiHomeHub-Setup-{version}-{CurrentRid}.dmg" : $"MiHomeHub-Setup-{version}-win-x64.exe";
 
-    private static async Task<UpdateManifest> FetchManifestAsync(string source, CancellationToken ct)
+    /// <summary>
+    /// 给清单地址加一个时间戳参数，绕开 CDN/代理对 releases/latest 的 302 短时缓存。
+    /// 不加的话刚发完新版，客户端可能还读到旧清单（GitHub 的 latest 跳转会被中间层缓存住）。
+    /// </summary>
+    private static string WithCacheBuster(string source)
     {
-        string json;
+        try
+        {
+            if (!Uri.TryCreate(source, UriKind.Absolute, out var uri)) return source;
+            if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return source;
+            var builder = new UriBuilder(uri);
+            var query = builder.Query.TrimStart('?');
+            var stamp = "mhh=" + DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString();
+            builder.Query = string.IsNullOrEmpty(query) ? stamp : query + "&" + stamp;
+            return builder.Uri.ToString();
+        }
+        catch
+        {
+            return source;
+        }
+    }
+
+    private static async Task<UpdateManifest> FetchManifestAsync(string source, CancellationToken ct)
+    {        string json;
         if (File.Exists(source))
         {
             // 本地目录联调：直接把 update.json 读进来
@@ -426,7 +447,7 @@ internal static class UpdateService
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(10));
-            using var response = await Http.GetAsync(source, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            using var response = await Http.GetAsync(WithCacheBuster(source), HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             response.EnsureSuccessStatusCode();
             json = await response.Content.ReadAsStringAsync(timeout.Token);
         }

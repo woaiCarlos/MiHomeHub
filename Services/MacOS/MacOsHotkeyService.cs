@@ -82,6 +82,12 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
     private nint _tap;
     private volatile bool _installed;
 
+    /// <summary>
+    /// 界面空闲后请求装过 tap 之后才算数：用户随后在设置里开关设备级热键时能马上补装，
+    /// 而启动那几秒不装（跟 Windows 那边一样，等 UI 闲下来再装）。
+    /// </summary>
+    private bool _hookInstallRequested;
+
     public MacOsHotkeyService()
     {
         // 委托必须被强引用住：交给原生后它自己不会帮我们保活
@@ -112,7 +118,22 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
     {
         lock (Gate)
         {
+            _hookInstallRequested = true;
             if (_installed) return;
+
+            // 没有可用的设备级热键就别装 tap：tap 需要辅助功能权限，
+            // 而且它自己那条 run loop 线程是常驻的，装了没用就是白占一个核。
+            if (!_enabled || !HasEnabledBinding())
+            {
+                DesktopLog.Write("macOS hotkey tap skip（没有启用中的设备级热键绑定）");
+                return;
+            }
+
+            if (!IsProcessTrusted())
+            {
+                DesktopLog.Write("macOS hotkey tap skip（没有辅助功能权限，装了也收不到按键）");
+                return;
+            }
 
             try
             {
@@ -156,16 +177,39 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
 
     public void SetBindings(bool enabled, IEnumerable<HotkeyBinding> bindings)
     {
+        bool shouldInstall;
         lock (Gate)
         {
             _enabled = enabled;
             _bindings = new List<HotkeyBinding>(bindings);
+            // 用户在设置里刚打开设备级热键 → 这时补装 tap（启动期还没到 idle，先不装）
+            shouldInstall = _hookInstallRequested && !_installed && enabled && HasEnabledBinding();
         }
+
+        if (shouldInstall) InstallHook();
     }
 
     public void SetEnabled(bool enabled)
     {
-        lock (Gate) _enabled = enabled;
+        bool shouldInstall;
+        lock (Gate)
+        {
+            _enabled = enabled;
+            shouldInstall = _hookInstallRequested && !_installed && enabled && HasEnabledBinding();
+        }
+
+        if (shouldInstall) InstallHook();
+    }
+
+    /// <summary>当前有没有真正启用（Enabled）的绑定。</summary>
+    private bool HasEnabledBinding()
+    {
+        foreach (var binding in _bindings)
+        {
+            if (binding.Enabled) return true;
+        }
+
+        return false;
     }
 
     /// <summary>开始录制：接下来按下的第一个非修饰键就是目标组合键，期间所有按键都不传给系统。</summary>
@@ -217,15 +261,37 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
                 return;
             }
 
-            // 取当前 run loop 的 mode 当作注册 mode（新建线程上就是默认 mode）
+            // 取当前 run loop 的 mode 当作注册 mode。
+            // 注意：新起的线程上 run loop 还没跑过，CFRunLoopCopyCurrentMode 返回的是 NULL；
+            // 把 NULL 交给 CFRunLoopAddSource，CoreFoundation 会拿它去 mode 集合里查，
+            // CFHash 对 NULL 抛异常后自旋，整进程常驻吃掉一个核（实测 95% CPU）。
+            // 所以这里必须兜底成默认 mode。
             var mode = CFRunLoopCopyCurrentMode(runLoop);
+            var modeOwned = mode != nint.Zero; // Copy* 返回的是 +1 引用，要自己放
+            if (mode == nint.Zero)
+            {
+                mode = DefaultRunLoopMode();
+                modeOwned = false; // 全局常量不是我们持有的引用，不能 release
+            }
+
+            if (mode == nint.Zero)
+            {
+                DesktopLog.Write("macOS hotkey tap source 注册失败（拿不到默认 run loop mode）");
+                return;
+            }
+
             try
             {
                 CFRunLoopAddSource(runLoop, source, mode);
             }
+            catch (Exception ex)
+            {
+                DesktopLog.Write($"macOS hotkey tap add source failed: {ex.GetType().Name}: {ex.Message}");
+                return;
+            }
             finally
             {
-                if (mode != nint.Zero) CFRelease(mode);
+                if (modeOwned && mode != nint.Zero) CFRelease(mode);
             }
 
             // source 挂好之后才 enable：早 enable 会漏掉最初几毫秒的按键
@@ -620,6 +686,45 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
 
     [DllImport(CoreFoundation)]
     private static extern void CFRelease(nint cf);
+
+    [DllImport(CoreFoundation)]
+    private static extern nint CFStringCreateWithCString(nint allocator, byte[] cStr, int encoding);
+
+    /// <summary>kCFStringEncodingUTF8。</summary>
+    private const int CFStringEncodingUtf8 = 0x08000100;
+
+    /// <summary>
+    /// 取 CoreFoundation 的默认 run loop mode（kCFRunLoopDefaultMode）。
+    /// 它是一个全局 CFStringRef 常量，先用 dlsym 拿符号地址再读出指针值；
+    /// 拿不到就按同样的内容新建一个（CFString 的相等与哈希都按内容算，集合查找照样命中）。
+    /// </summary>
+    private static nint DefaultRunLoopMode()
+    {
+        try
+        {
+            var handle = NativeLibrary.Load(CoreFoundation);
+            if (NativeLibrary.TryGetExport(handle, "kCFRunLoopDefaultMode", out var symbol) &&
+                symbol != nint.Zero)
+            {
+                var value = Marshal.ReadIntPtr(symbol);
+                if (value != nint.Zero) return value;
+            }
+        }
+        catch (Exception ex)
+        {
+            DesktopLog.Write($"macOS default run loop mode via dlsym failed: {ex.GetType().Name}: {ex.Message}");
+        }
+
+        try
+        {
+            var bytes = System.Text.Encoding.UTF8.GetBytes("kCFRunLoopDefaultMode\0");
+            return CFStringCreateWithCString(nint.Zero, bytes, CFStringEncodingUtf8);
+        }
+        catch
+        {
+            return nint.Zero;
+        }
+    }
 
     [DllImport(ApplicationServices)]
     private static extern byte AXIsProcessTrusted();
