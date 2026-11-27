@@ -80,7 +80,9 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
     private readonly HashSet<int> _swallowed = new();
 
     private nint _tap;
-    private volatile bool _installed;
+
+    /// <summary>tap 当前是否在收事件。句柄可以留着复用，但关掉时不该占着监听。</summary>
+    private volatile bool _tapEnabled;
 
     /// <summary>
     /// 界面空闲后请求装过 tap 之后才算数：用户随后在设置里开关设备级热键时能马上补装，
@@ -94,8 +96,8 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
         _tapCallback = OnEvent;
     }
 
-    /// <summary>tap 是否装上：装不上（多半是缺辅助功能权限）时快捷键整体不可用，界面据此给提示。</summary>
-    public bool Available => _installed;
+    /// <summary>tap 是否在监听：装不上（多半是缺辅助功能权限）时快捷键整体不可用，界面据此给提示。</summary>
+    public bool Available => _tapEnabled;
 
     public bool Capturing
     {
@@ -119,22 +121,56 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
         lock (Gate)
         {
             _hookInstallRequested = true;
-            if (_installed) return;
+            if (_tapEnabled) return;
 
             // 没有可用的设备级热键就别装 tap：tap 需要辅助功能权限，
             // 而且它自己那条 run loop 线程是常驻的，装了没用就是白占一个核。
+            // 注意：录制新组合键不受这条限制 —— 见 EnsureCaptureReady。
             if (!_enabled || !HasEnabledBinding())
             {
                 DesktopLog.Write("macOS hotkey tap skip（没有启用中的设备级热键绑定）");
                 return;
             }
 
+            EnsureTap();
+        }
+
+        DesktopLog.Write($"macOS hotkey tap install → {(_tapEnabled ? "ok" : "failed")}");
+        if (_tapEnabled && !IsProcessTrusted())
+        {
+            DesktopLog.Write("macOS hotkey tap 已建，但当前进程没有辅助功能权限，按键可能收不到");
+        }
+    }
+
+    /// <summary>
+    /// 为「录制组合键」准备全局监听：录制时用户按的键可能在别的窗口里，
+    /// 窗口内兜底只能兜住本窗口，所以这里尽力把 tap 装上（哪怕当前一条绑定都没有）。
+    /// 装不上（没有辅助功能权限）时返回 false，界面退回窗口内录制。
+    /// </summary>
+    public bool EnsureCaptureReady()
+    {
+        lock (Gate)
+        {
+            if (_tapEnabled) return true;
+
             if (!IsProcessTrusted())
             {
-                DesktopLog.Write("macOS hotkey tap skip（没有辅助功能权限，装了也收不到按键）");
-                return;
+                DesktopLog.Write("macOS hotkey tap skip（录制需要辅助功能权限）");
+                return false;
             }
 
+            return EnsureTap();
+        }
+    }
+
+    /// <summary>
+    /// 建 tap（必要时）并打开它。必须在 Gate 内调用。
+    /// 句柄留着复用：关掉只是 CGEventTapEnable(0)，下次再开不用重建。
+    /// </summary>
+    private bool EnsureTap()
+    {
+        if (_tap == nint.Zero)
+        {
             try
             {
                 var mask = Mask(CgEventType.KeyDown) | Mask(CgEventType.KeyUp) | Mask(CgEventType.FlagsChanged);
@@ -154,12 +190,11 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
 
             if (_tap == nint.Zero)
             {
-                _installed = false;
+                _tapEnabled = false;
                 DesktopLog.Write("macOS hotkey tap unavailable（需要「系统设置 → 隐私与安全性 → 辅助功能」授权）");
-                return;
+                return false;
             }
 
-            _installed = true;
             var thread = new Thread(RunTap)
             {
                 IsBackground = true,
@@ -168,10 +203,43 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
             thread.Start();
         }
 
-        DesktopLog.Write($"macOS hotkey tap install → {(_installed ? "ok" : "failed")}");
-        if (_installed && !IsProcessTrusted())
+        try
         {
-            DesktopLog.Write("macOS hotkey tap 已建，但当前进程没有辅助功能权限，按键可能收不到");
+            CGEventTapEnable(_tap, 1);
+            _tapEnabled = true;
+        }
+        catch (Exception ex)
+        {
+            _tapEnabled = false;
+            DesktopLog.Write($"macOS hotkey tap enable failed: {ex.GetType().Name}: {ex.Message}");
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// 没有启用中的绑定时把 tap 关掉：run loop 线程留着（复用），但不再收事件、不再占监听。
+    /// </summary>
+    private void ReleaseTapIfIdle()
+    {
+        lock (Gate)
+        {
+            if (!_tapEnabled || _tap == nint.Zero) return;
+            if (_enabled && HasEnabledBinding()) return;
+
+            try
+            {
+                CGEventTapEnable(_tap, 0);
+            }
+            catch (Exception ex)
+            {
+                DesktopLog.Write($"macOS hotkey tap disable failed: {ex.GetType().Name}: {ex.Message}");
+                return;
+            }
+
+            _tapEnabled = false;
+            DesktopLog.Write("macOS hotkey tap 已关闭（没有启用中的设备级热键绑定）");
         }
     }
 
@@ -183,7 +251,7 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
             _enabled = enabled;
             _bindings = new List<HotkeyBinding>(bindings);
             // 用户在设置里刚打开设备级热键 → 这时补装 tap（启动期还没到 idle，先不装）
-            shouldInstall = _hookInstallRequested && !_installed && enabled && HasEnabledBinding();
+            shouldInstall = _hookInstallRequested && !_tapEnabled && enabled && HasEnabledBinding();
         }
 
         if (shouldInstall) InstallHook();
@@ -195,7 +263,7 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
         lock (Gate)
         {
             _enabled = enabled;
-            shouldInstall = _hookInstallRequested && !_installed && enabled && HasEnabledBinding();
+            shouldInstall = _hookInstallRequested && !_tapEnabled && enabled && HasEnabledBinding();
         }
 
         if (shouldInstall) InstallHook();
@@ -215,6 +283,10 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
     /// <summary>开始录制：接下来按下的第一个非修饰键就是目标组合键，期间所有按键都不传给系统。</summary>
     public void BeginCapture()
     {
+        // 录制要收的是「按下什么键」，此时还没有任何绑定，InstallHook 会跳过；
+        // 这里单独把 tap 装上（装不上就退回窗口内录制）。
+        var ready = EnsureCaptureReady();
+
         lock (Gate)
         {
             _capturing = true;
@@ -224,7 +296,7 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
             _swallowed.Clear();
         }
 
-        DesktopLog.Write($"hotkey capture start (mods={_captureModifiers})");
+        DesktopLog.Write($"hotkey capture start (mods={_captureModifiers}, globalTap={ready})");
         PostCaptureProgress();
 
         _captureTimeout?.Dispose();
@@ -245,6 +317,9 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
         lock (Gate) _capturing = false;
         _captureTimeout?.Dispose();
         _captureTimeout = null;
+
+        // 录完就没人用监听器了：没有启用中的绑定时把它关掉（线程留着复用）。
+        ReleaseTapIfIdle();
     }
 
     /// <summary>后台线程：把 tap 的 mach port 挂进自己的 run loop，然后一直跑。</summary>

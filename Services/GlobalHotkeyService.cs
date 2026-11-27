@@ -41,6 +41,12 @@ internal interface IHotkeyBackend
     void SetEnabled(bool enabled);
     void BeginCapture();
     void EndCapture();
+
+    /// <summary>
+    /// 为录制准备全局监听：返回 false 表示「全局收不到按键」（比如 macOS 缺辅助功能权限），
+    /// 此时界面应退回窗口内录制，而不是直接拒绝录制。
+    /// </summary>
+    bool EnsureCaptureReady();
 }
 
 /// <summary>
@@ -101,6 +107,12 @@ internal static class GlobalHotkeyService
     public static void BeginCapture() => Backend.BeginCapture();
 
     public static void EndCapture() => Backend.EndCapture();
+
+    /// <summary>
+    /// 为录制准备全局监听。返回 false 时（macOS 没有辅助功能权限）仍可录制：
+    /// 界面会退回「窗口内录制」，直接在本窗口按下组合键即可。
+    /// </summary>
+    public static bool EnsureCaptureReady() => Backend.EnsureCaptureReady();
 
     private static IHotkeyBackend CreateBackend()
         => OperatingSystem.IsMacOS() ? new MacOsHotkeyService() : new WindowsHotkeyBackend();
@@ -234,6 +246,16 @@ internal sealed class WindowsHotkeyBackend : IHotkeyBackend
         lock (Gate) _capturing = false;
         _captureTimeout?.Dispose();
         _captureTimeout = null;
+    }
+
+    /// <summary>
+    /// 为录制准备低层键盘钩子。Windows 上钩子装完就能收全系统按键，
+    /// 所以这里直接装上（和 InstallHook 一样），返回是否可用。
+    /// </summary>
+    public bool EnsureCaptureReady()
+    {
+        InstallHook();
+        return Available;
     }
 
     private nint OnKeyboard(int nCode, nint wParam, nint lParam)

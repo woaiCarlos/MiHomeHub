@@ -369,6 +369,10 @@ bash build/macos/package-macos.sh \
   注册（`Services/MacOS/MacOsCarbonHotkey.cs`）——系统级全局热键，**不需要任何授权**。
 - **全局快捷键（设备触发）**：Windows 用 `WH_KEYBOARD_LL`；macOS 用 `CGEventTap` 监听键盘
   （`Services/MacOS/MacOsHotkeyService.cs`），需要辅助功能权限。
+  macOS 上的组合键按 Mac 的写法显示（`Cmd` / `Option`，不是 `Win` / `Alt`）。
+- **录制快捷键不再被监听状态拦住**：点「录制」时如果全局监听没装上，程序会**按需临时装一个**
+  （只为录制这一次），录完、且仍然没有启用中的绑定时再释放掉；完全没有辅助功能权限时也不拒绝，
+  退成「窗口内录制」——在本窗口直接按下组合键即可（Windows 版行为不变）。
 - **匿名统计**：`Services/Telemetry/TelemetryService.cs` 在 macOS 上照常发送，只是「是否在前台」
   的判断从 Win32 前台窗口换成了 `NSWorkspace.frontmostApplication`。
 - **内存整理**：Windows 收缩工作集用 `SetProcessWorkingSetSize`，macOS 换用
@@ -380,8 +384,8 @@ bash build/macos/package-macos.sh \
   macOS 版的发布仓库是 <https://github.com/woaiCarlos/MiHomeHub>（上游仓库还没有 macOS 流水线），
   可用环境变量 `MIHOMEHUB_UPDATE_REPO` 指向别的仓库。
   未公证的包更新后同样要重新放行一次（Gatekeeper 每次都问）。
-  当前 macOS 发布是 tag `v1.0.8-macos.1`（标签指向的提交就是这份二进制的构建来源）：
-  <https://github.com/woaiCarlos/MiHomeHub/releases/tag/v1.0.8-macos.1>
+  当前 macOS 发布是 tag `v1.0.9-macos.1`（标签指向的提交就是这份二进制的构建来源）：
+  <https://github.com/woaiCarlos/MiHomeHub/releases/tag/v1.0.9-macos.1>
   （清单地址 `releases/latest/download/update-macos-<rid>.json`）。
 - **更新说明的来源**：macOS 清单里的 `notes` 取自仓库内的 `build/macos/release-notes-macos.md`
   （根目录 `update.json` 是 Windows 版的清单，不能拿来填 macOS 的说明）。
@@ -416,5 +420,5 @@ macOS 上「设备触发」的全局快捷键靠 `CGEventTap` 监听系统输入
 macOS 版是同一个 GPL-3.0-only 项目的移植，**继承 GPL-3.0-only**，不附加任何额外限制：
 分发 macOS 版可执行文件时，同样按 GPL-3.0 第 6 节提供对应版本的完整源代码
 （仓库 <https://github.com/woaiCarlos/MiHomeHub>，macOS 移植分支 `comet/macos-avalonia-port`，
-以 Git 标签固定对应版本，如 macOS 发布 `v1.0.8-macos.1`；标签上的源码即该二进制的构建来源），
+以 Git 标签固定对应版本，如 macOS 发布 `v1.0.9-macos.1`；标签上的源码即该二进制的构建来源），
 并随包附带 `LICENSE`、`NOTICE`、`THIRD-PARTY-NOTICES.md`。
