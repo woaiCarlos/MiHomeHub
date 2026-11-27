@@ -113,18 +113,47 @@ internal static class MacOsLaunchAgent
         }
 
         var path = PlistPath();
-        var target = ReadProgramArgument(path);
-        if (string.Equals(target, executablePath, StringComparison.Ordinal))
+        if (PlistMatches(path, executablePath))
         {
-            // plist 已经指向当前可执行文件：内容没变就别去动 launchd。
+            // plist 内容没变：别去动 launchd。
             // launchd 里没加载这个 job 时补一次（系统重启前写的、或被 bootout 过）。
             if (!LaunchedByLaunchd && !IsAgentLoaded()) LoadAgent(path);
             return;
         }
 
-        // 路径变了：重写 plist，并让 launchd 里的 job 跟上（否则下次登录还是旧路径）。
+        // plist 内容变了（可执行文件路径变了，或者键值有新内容）：
+        // 重写并让 launchd 里的 job 跟上，否则下次登录还是旧内容。
         WritePlist(path, executablePath);
         if (!LaunchedByLaunchd) LoadAgent(path);
+    }
+
+    /// <summary>
+    /// 盘上的 plist 是否就是当前版本该写的那份。
+    /// <para>
+    /// 比较的是**整个文件内容**，不只是可执行文件路径：光比路径会漏掉键值层面的变化
+    /// （比如给 launchd 拉起的进程打来源标记那次，路径没变但内容变了，
+    /// 只比路径就永远不会写新标记，开机自启拉起来的进程还是会去 bootout 自己的 job）。
+    /// </para>
+    /// </summary>
+    private static bool PlistMatches(string path, string executablePath)
+    {
+        try
+        {
+            if (!File.Exists(path)) return false;
+            var expected = BuildPlist(executablePath);
+            var current = File.ReadAllBytes(path);
+            if (current.Length != expected.Length) return false;
+            for (var i = 0; i < expected.Length; i++)
+            {
+                if (current[i] != expected[i]) return false;
+            }
+            return true;
+        }
+        catch
+        {
+            // 读不了就当成「不一致」，重写一次总比留着旧内容强
+            return false;
+        }
     }
 
     private static bool Delete()
