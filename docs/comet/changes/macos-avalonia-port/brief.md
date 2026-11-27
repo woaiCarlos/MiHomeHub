@@ -15,7 +15,7 @@
 | 路径 | 职责 |
 | --- | --- |
 | `Services/MacOS/DesktopWindowShim.cs` | Avalonia 平台句柄 → NSWindow 的 AppKit 胶水：桌面层级（`kCGDesktopIconWindowLevel`）、`collectionBehavior`（Stationary/CanJoinAllSpaces/IgnoresCycle）、鼠标穿透、圆角/毛玻璃、`ignoresMouseEvents`。仅在 `osx` 编译 |
-| `Services/MacOS/DesktopDoubleClickWatcher.cs` | macOS 上「双击桌面空白处收起/呼出桌面组件」的等价实现（最终方式见 Open questions Q1） |
+| `Services/MacOS/MacOsCarbonHotkey.cs` | macOS 上「收起/呼出桌面组件」的最终实现：Carbon `RegisterEventHotKey` 全局快捷键（免辅助功能权限）+ 菜单栏开关。**原计划的 `Services/MacOS/DesktopDoubleClickWatcher.cs`（CGEventTap 双击桌面）已按用户确认取消** —— 自签分发每次重编译签名都会变，辅助功能授权会被系统重置，方案不稳定 |
 | `Services/MacOS/KeychainStore.cs` | 登录凭据（auth.json 等敏感字段）改存 macOS Keychain，替代 Windows DPAPI |
 | `Services/MacOS/LaunchAgentService.cs` | 开机自启，替代 Windows 启动项注册 |
 | `build/macos/` | macOS 打包脚本：`Info.plist`、`entitlements`（含 `com.apple.security.cs.allow-jit`）、签名、公证（`xcrun notarytool`）、staple、DMG 制作 |
@@ -28,7 +28,7 @@
 | `MiHomeHub.csproj` | 增加 `osx-arm64` / `osx-x64` RID；按平台条件包含原生胶水；保留 `PublishSingleFile` 等既有发布设置；Windows 专用打包参数移到 `win-x64` 条件段 |
 | `Program.cs` | 去掉 `[SupportedOSPlatform("windows")]` 与 `Win32PlatformOptions`；按平台选择 `UsePlatformDetect` / macOS 原生选项；字体回退改为 macOS 可用字体 |
 | `Services/DesktopEmbed.cs`、`Services/DesktopNative.cs`、`Services/DesktopDoubleClickHook.cs` | 平台分派：Windows 保留原 Win32 实现，macOS 走 `Services/MacOS/*` shim |
-| `Services/GlobalHotkeyService.cs`、`Views/TrayMenuWindow.axaml.cs`、`Services/TrayIconHost.cs` | 改用 Avalonia 内置 `GlobalHotKey` / `TrayIcon`（macOS 后端已具备），Windows 行为保持不变 |
+| `Services/GlobalHotkeyService.cs`、`Views/TrayMenuWindow.axaml.cs`、`Services/TrayIconHost.cs` | 托盘图标用 Avalonia 内置 `TrayIcon`（macOS 上 `TrayIcon.Clicked` 不触发，交互统一走原生菜单）。**全局热键：Avalonia 11.3.9 没有 `GlobalHotKey` 类型** —— macOS 上设备级全局热键仍走 CGEventTap（需辅助功能权限），桌面组件显隐走 Carbon `RegisterEventHotKey`（免权限）。Windows 行为保持不变 |
 | `Services/Setup/SetupEntry.cs`、`Services/Setup/SetupRegistry.cs`、`installer/MiHomeHub.Setup/*` | macOS 不使用 Windows 安装器/注册表逻辑，改为 `.app`/`.dmg` 分发；Windows 安装器保持原样 |
 | `ViewModels/MainViewModel.Auth.cs` | 凭据持久化按平台分派（macOS → Keychain） |
 | `Services/StartupRegistration.cs` | macOS → LaunchAgent/SMAppService |
@@ -66,7 +66,7 @@
 - 路线：保留 C#/XAML，跨平台编译（Avalonia 11.3.9 macOS 后端 `Avalonia.Native`），不写 Swift 重写版。
 - 桌面组件：保留 `Desktop*.axaml` 原样，靠一层 AppKit shim 把窗口钉到 macOS 桌面层。
 - macOS 原生能力缺口全部用小胶水补：层级/置底/圆角/毛玻璃/鼠标穿透 → NSWindow；凭据 → Keychain；开机自启 → LaunchAgent；托盘与全局热键 → Avalonia 内置实现。
-- 桌面双击（Q1 已定）：默认用全局快捷键收起/呼出桌面组件（零权限、开机即用）；用户在「系统设置 → 隐私与安全性 → 辅助功能」授权后，自动启用 CGEventTap 双击识别（点到桌面图标或本应用卡片时不触发），未授权时保持热键方式。设置项沿用 Windows 版 `DoubleClickDesktopToggles`。
+- 桌面组件显隐（Q1 已在实现阶段按用户确认改定）：macOS 放弃桌面双击识别，改为**菜单栏开关 + Carbon `RegisterEventHotKey` 全局快捷键**（默认 `Alt+Cmd+D`，设置页可换），零权限、开机即用、不受自签重编译导致授权失效的影响。Windows 版仍沿用 `DoubleClickDesktopToggles` 与原有热键。
 - 交付形态：同一份代码同时产出 Windows 与 macOS 包，Windows 侧行为不回退。
 - 许可：GPL-3.0-only 继承，macOS 版与公开仓库保持开源。
 - 签名与分发（Q2 已定）：本机无付费 Apple Developer ID，macOS 包用现有自签身份做 Hardened Runtime 签名（含 `com.apple.security.cs.allow-jit`），**不做 notarization**；README 写明首次打开需「右键 → 打开」或 `xattr -dr com.apple.quarantine`。打包脚本预留 `--notarize` 与 keychain profile 参数，拿到 Developer ID 后可直接开启公证。
@@ -91,7 +91,7 @@
 - A4 托盘图标与托盘菜单（显示/隐藏主窗口、桌面组件入口、设置、退出）可用。
 - A5 全局快捷键可注册并触发对应功能（含桌面组件显示/隐藏）。
 - A6 桌面组件按分区显示为桌面层卡片：位于壁纸之上、其它应用窗口之下，可拖动/贴边，多显示器与位置记忆（`desktop.json`）保持。
-- A7 「双击桌面空白处收起/呼出桌面组件」：默认通过全局快捷键生效；用户授予辅助功能权限后，额外支持双击桌面空白处触发，且点到桌面图标或本应用卡片时不触发。
+- A7 「收起/呼出桌面组件」在 macOS 上通过菜单栏开关与全局快捷键生效（Carbon `RegisterEventHotKey`，免辅助功能权限；桌面双击在 macOS 按用户确认取消）；Windows 版仍可用双击桌面空白处触发，且点到桌面图标或本应用卡片时不触发。
 - A8 设备图标（小米 CDN PNG）与导航图标（SVG）在 macOS 正常渲染，无缺图/缺字。
 - A9 主题、字体、圆角与阴影观感接近 Windows 版，自绘控件（趋势图、进度环、语音条）渲染正常。
 - A10 可设置开机自启（LaunchAgent / SMAppService），卸载时能清理。
@@ -101,4 +101,4 @@
 
 # Open questions
 
-当前无未决项。已确认：Q1 桌面双击（热键 + 授权后可选 CGEventTap）、Q2 签名（自签、未公证）、Q3 支持范围（macOS 14+ / arm64 + x64）。
+当前无未决项。已确认：Q1 桌面组件显隐（macOS 改为菜单栏 + 免权限 Carbon 全局快捷键，桌面双击取消）、Q2 签名（自签、未公证）、Q3 支持范围（macOS 14+ / arm64 + x64）。

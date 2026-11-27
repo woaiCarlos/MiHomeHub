@@ -110,7 +110,7 @@
 
 - 卡片位置、尺寸与分区布局 SHALL 持久化在既有 `desktop.json` 结构中，重启后恢复。
 - 多显示器场景下 SHALL 按各屏虚拟坐标重新落位。
-- 收起/呼出 SHALL 默认可通过全局快捷键完成；用户授予「辅助功能」权限后 SHALL 额外支持双击桌面空白处触发，且点到桌面图标或本应用卡片时不触发。该设置 SHALL 沿用既有 `DoubleClickDesktopToggles` 开关。
+- 收起/呼出 SHALL 通过菜单栏开关与全局快捷键完成（macOS 用 Carbon `RegisterEventHotKey`，零辅助功能权限；默认 `Alt+Cmd+D`，设置页可换）。macOS 上 SHALL NOT 依赖 CGEventTap 双击桌面识别（自签重编译后授权会被系统重置）；Windows 版 SHALL 沿用既有 `DoubleClickDesktopToggles` 开关与双击桌面触发。
 - 圆角与半透明观感 SHALL 通过 AppKit 侧实现（`NSWindow` 圆角/遮罩 + 毛玻璃合成）逼近 Windows 版。
 
 - 验收：A6 A7
@@ -130,8 +130,8 @@
 #### Scenario: 收起与呼出
 
 - **验收：A7**
-- **WHEN** 用户按下设定的全局快捷键，或在已授予辅助功能权限后双击桌面空白处
-- **THEN** 桌面卡片隐藏或重新显示；双击落在桌面图标或本应用卡片上时不触发
+- **WHEN** 用户按下设定的全局快捷键（macOS）或点击菜单栏的显隐项（macOS），或（仅 Windows）双击桌面空白处
+- **THEN** 桌面卡片隐藏或重新显示；在 Windows 上双击落在桌面图标或本应用卡片上时不触发
 
 ### Requirement: 平台能力映射
 
@@ -139,8 +139,8 @@ Windows 平台层能力 SHALL 在 macOS 上有等价实现或明确不做：
 
 | Windows 实现 | macOS 等价 |
 | --- | --- |
-| 全局热键（`GlobalHotkeyService`） | Avalonia 内置 `GlobalHotKey` |
-| 托盘图标与菜单（`TrayIconHost`、`TrayMenuWindow`） | Avalonia 内置 `TrayIcon` |
+| 全局热键（`GlobalHotkeyService`） | Avalonia 11.3.9 无 `GlobalHotKey` 类型：设备级快捷键走 CGEventTap（需辅助功能权限，`Services/MacOS/MacOsHotkeyService.cs`），桌面组件显隐走 Carbon `RegisterEventHotKey`（免权限，`Services/MacOS/MacOsCarbonHotkey.cs`） |
+| 托盘图标与菜单（`TrayIconHost`、`TrayMenuWindow`） | Avalonia 内置 `TrayIcon`（macOS 上 `TrayIcon.Clicked` 不触发，交互统一走托盘原生菜单） |
 | DPAPI 凭据存储（`DpapiStore`） | macOS Keychain |
 | 启动项注册（`StartupRegistration`） | LaunchAgent / `SMAppService` |
 | 窗口层级与亚克力（`DesktopNative`、`DesktopEmbed`） | AppKit `NSWindow` shim（层级、collectionBehavior、毛玻璃、圆角、鼠标穿透） |
