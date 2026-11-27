@@ -27,6 +27,7 @@ internal interface ITrayMenuCommands
     event Action? ShowMainRequested;
     event Action? ToggleDesktopWidgetsRequested;
     event Action? ToggleThemeRequested;
+    event Action? OpenSettingsRequested;
     event Action? RestartRequested;
     event Action? ExitRequested;
 }
@@ -74,6 +75,9 @@ public sealed class TrayIconHost : IDisposable
     /// <summary>原生菜单命令「切换主题」（macOS）。</summary>
     public event Action? ToggleThemeRequested;
 
+    /// <summary>原生菜单命令「设置」（macOS）。</summary>
+    public event Action? OpenSettingsRequested;
+
     /// <summary>原生菜单命令「重新启动」（macOS）。</summary>
     public event Action? RestartRequested;
 
@@ -119,6 +123,7 @@ public sealed class TrayIconHost : IDisposable
             commands.ShowMainRequested += () => ShowMainRequested?.Invoke();
             commands.ToggleDesktopWidgetsRequested += () => ToggleDesktopWidgetsRequested?.Invoke();
             commands.ToggleThemeRequested += () => ToggleThemeRequested?.Invoke();
+            commands.OpenSettingsRequested += () => OpenSettingsRequested?.Invoke();
             commands.RestartRequested += () => RestartRequested?.Invoke();
             commands.ExitRequested += () => ExitRequested?.Invoke();
         }

@@ -19,7 +19,7 @@ namespace MiHomeHub.Services.MacOS;
 ///
 /// 但原生后端会把 TrayIcon.Menu 挂成 NSStatusItem 的菜单：点状态栏图标直接弹出该菜单，
 /// 菜单项点击会正常回调到托管的 NativeMenuItem.Click。
-/// 所以 macOS 上的交互统一走原生菜单：显示主界面 / 显示-隐藏桌面组件 / 切换主题 / 重新启动 / 退出。
+/// 所以 macOS 上的交互统一走原生菜单：显示主界面 / 显示-隐藏桌面组件 / 切换主题 / 设置 / 重新启动 / 退出。
 ///
 /// 图标用 PNG（logo-256.png）而不是 .ico：macOS 的 Skia 解 ICO 不稳。
 /// 托盘图标必须在 Avalonia 应用初始化之后创建；建不出来时上层（TrayIconHost）静默降级。
@@ -49,6 +49,9 @@ internal sealed class MacOsTrayIcon : ITrayIconBackend, ITrayMenuCommands
 
     /// <summary>菜单「切换主题」。</summary>
     public event Action? ToggleThemeRequested;
+
+    /// <summary>菜单「设置」。</summary>
+    public event Action? OpenSettingsRequested;
 
     /// <summary>菜单「重新启动」。</summary>
     public event Action? RestartRequested;
@@ -90,6 +93,11 @@ internal sealed class MacOsTrayIcon : ITrayIconBackend, ITrayMenuCommands
         var toggleTheme = new NativeMenuItem("切换主题");
         toggleTheme.Click += (_, _) => ToggleThemeRequested?.Invoke();
         menu.Add(toggleTheme);
+
+        // 设置：spec 的托盘菜单要求有「设置」入口，Windows 版自绘菜单同样补上，两端保持一致。
+        var openSettings = new NativeMenuItem("设置");
+        openSettings.Click += (_, _) => OpenSettingsRequested?.Invoke();
+        menu.Add(openSettings);
 
         menu.Add(new NativeMenuItemSeparator());
 

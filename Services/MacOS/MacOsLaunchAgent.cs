@@ -27,6 +27,24 @@ internal static class MacOsLaunchAgent
 
     private const string FileName = "com.mihomehub.app.plist";
 
+    /// <summary>
+    /// plist 里写死的环境变量标记：launchd 拉起进程时带上它，
+    /// 进程据此判断「我是被开机自启拉起来的那个副本」。
+    /// </summary>
+    private const string LaunchdMarkerEnv = "MIHOMEHUB_LAUNCHD";
+
+    /// <summary>
+    /// 当前进程是不是 launchd（开机自启）拉起来的。
+    /// <para>
+    /// 两个用途：(1) 这种进程不能去 bootout 那个 job——摘掉自己正在跑的那个 job 等于自杀；
+    /// (2) 这种进程如果发现已有实例在跑，要安静退出，不能去把已有实例的主窗口顶出来
+    /// （launchd 每次 bootstrap 都会拉起一个副本，用户看到的就是「刚启动就自己弹窗」）。
+    /// </para>
+    /// </summary>
+    public static bool LaunchedByLaunchd =>
+        OperatingSystem.IsMacOS() &&
+        string.Equals(Environment.GetEnvironmentVariable(LaunchdMarkerEnv), "1", StringComparison.Ordinal);
+
     /// <summary>启动项当前是否指向传入的可执行文件路径。</summary>
     public static bool IsEnabled(string executablePath)
     {
@@ -60,15 +78,11 @@ internal static class MacOsLaunchAgent
             var dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
-            var xml = BuildPlist(executablePath);
-            // 先写临时文件再替换：写到一半断电也不会留下半截 plist
-            //（launchd 读到坏 plist 会直接忽略它，开机启动就静默失效了）
-            var tmp = path + ".tmp";
-            File.WriteAllBytes(tmp, xml);
-            File.Move(tmp, path, overwrite: true);
+            WritePlist(path, executablePath);
             // 主动让 launchd 加载：plist 放好之后系统会自己发现，
             // 但那要等目录监听生效；显式 bootstrap 一次，登录自启立刻可用。
-            LoadAgent(path);
+            // 自己就是 launchd 拉起来的进程时不能做（bootout 会把这个 job 摘掉 = 把自己杀了）。
+            if (!LaunchedByLaunchd) LoadAgent(path);
             return true;
         }
         catch
@@ -80,6 +94,13 @@ internal static class MacOsLaunchAgent
     /// <summary>
     /// 启动时对齐一次：升级或换安装目录后旧的可执行文件路径会失效，
     /// 这里让 plist 重新指向当前路径；关掉了开机启动就把残留的 plist 清掉。
+    /// <para>
+    /// plist 没变的时候**什么都不做**：早先这里每次启动都 bootout+bootstrap 一次，
+    /// 而 plist 里 RunAtLoad=true —— bootstrap 会让 launchd 立刻再拉一个实例，
+    /// 那个副本抢不到单实例锁，还会把已有实例的主窗口顶出来
+    /// （实测：启动后 1 秒内出现第二个进程，主窗口自己弹了出来）。
+    /// 只有 launchd 里压根没加载这个 job 时才补一次加载。
+    /// </para>
     /// </summary>
     public static void Sync(string executablePath, bool enabled)
     {
@@ -90,14 +111,20 @@ internal static class MacOsLaunchAgent
             Delete();
             return;
         }
-        if (IsEnabled(executablePath))
+
+        var path = PlistPath();
+        var target = ReadProgramArgument(path);
+        if (string.Equals(target, executablePath, StringComparison.Ordinal))
         {
-            // plist 本身没问题，但 launchd 里可能还没加载（系统重启前写的、或被 bootout 过）：
-            // 补一次加载，保证「下次登录自动启动」真的挂着
-            LoadAgent(PlistPath());
+            // plist 已经指向当前可执行文件：内容没变就别去动 launchd。
+            // launchd 里没加载这个 job 时补一次（系统重启前写的、或被 bootout 过）。
+            if (!LaunchedByLaunchd && !IsAgentLoaded()) LoadAgent(path);
             return;
         }
-        Apply(executablePath, true);
+
+        // 路径变了：重写 plist，并让 launchd 里的 job 跟上（否则下次登录还是旧路径）。
+        WritePlist(path, executablePath);
+        if (!LaunchedByLaunchd) LoadAgent(path);
     }
 
     private static bool Delete()
@@ -121,6 +148,18 @@ internal static class MacOsLaunchAgent
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         "Library", "LaunchAgents", FileName);
 
+    /// <summary>
+    /// 原子写入 plist：先写临时文件再替换。
+    /// 写到一半断电不会留下半截 plist——launchd 读到坏 plist 会直接忽略它，开机启动就静默失效了。
+    /// </summary>
+    private static void WritePlist(string path, string executablePath)
+    {
+        var xml = BuildPlist(executablePath);
+        var tmp = path + ".tmp";
+        File.WriteAllBytes(tmp, xml);
+        File.Move(tmp, path, overwrite: true);
+    }
+
     /// <summary>生成 LaunchAgent 的 plist 内容（UTF-8 字节）。</summary>
     /// <remarks>
     /// 必须用显式 UTF-8 的 XmlWriter 落盘：XDocument.ToString() 走的是 StringWriter，
@@ -143,6 +182,11 @@ internal static class MacOsLaunchAgent
                     new XElement("key", "RunAtLoad"), new XElement("true"),
                     // 进程自己退出了不要拉起来：GUI 程序崩了就等用户下次开
                     new XElement("key", "KeepAlive"), new XElement("false"),
+                    // 标记：被 launchd 拉起的进程带上它，就不会去 bootout 自己的 job，
+                    // 也不会在发现已有实例时把主窗口顶出来
+                    new XElement("key", "EnvironmentVariables"),
+                    new XElement("dict",
+                        new XElement("key", LaunchdMarkerEnv), new XElement("string", "1")),
                     new XElement("key", "ProcessType"), new XElement("string", "Interactive"))));
 
         var settings = new XmlWriterSettings
@@ -186,6 +230,15 @@ internal static class MacOsLaunchAgent
         RunLaunchctl($"bootout gui/{CurrentUserId()}/{Label}");
     }
 
+    /// <summary>
+    /// launchd 里当前是否已经加载了这个 agent。
+    /// <c>launchctl print</c> 成功（退出码 0）就是已加载。
+    /// </summary>
+    private static bool IsAgentLoaded()
+    {
+        return RunLaunchctlExitCode($"print gui/{CurrentUserId()}/{Label}") == 0;
+    }
+
     /// <summary>跑 launchctl，返回它的输出（stdout+stderr 合并）；失败返回空串。</summary>
     private static string RunLaunchctl(string arguments)
     {
@@ -210,6 +263,31 @@ internal static class MacOsLaunchAgent
             // launchctl 不可用时不影响主流程：plist 已经在 LaunchAgents 目录里，
             // 下次登录系统自己会加载
             return "";
+        }
+    }
+
+    /// <summary>跑 launchctl 并返回退出码（0 = 成功；launchctl 不可用时返回 -1）。</summary>
+    private static int RunLaunchctlExitCode(string arguments)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("/bin/launchctl", arguments)
+            {
+                UseShellExecute = false,
+                RedirectStandardError = true,
+                RedirectStandardOutput = true,
+                CreateNoWindow = true,
+            };
+            using var proc = Process.Start(psi);
+            if (proc is null) return -1;
+            proc.StandardOutput.ReadToEnd();
+            proc.StandardError.ReadToEnd();
+            proc.WaitForExit(3000);
+            return proc.ExitCode;
+        }
+        catch
+        {
+            return -1;
         }
     }
 

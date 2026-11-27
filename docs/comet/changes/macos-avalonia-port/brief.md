@@ -28,7 +28,7 @@
 | `MiHomeHub.csproj` | 增加 `osx-arm64` / `osx-x64` RID；按平台条件包含原生胶水；保留 `PublishSingleFile` 等既有发布设置；Windows 专用打包参数移到 `win-x64` 条件段 |
 | `Program.cs` | 去掉 `[SupportedOSPlatform("windows")]` 与 `Win32PlatformOptions`；按平台选择 `UsePlatformDetect` / macOS 原生选项；字体回退改为 macOS 可用字体 |
 | `Services/DesktopEmbed.cs`、`Services/DesktopNative.cs`、`Services/DesktopDoubleClickHook.cs` | 平台分派：Windows 保留原 Win32 实现，macOS 走 `Services/MacOS/*` shim |
-| `Services/GlobalHotkeyService.cs`、`Views/TrayMenuWindow.axaml.cs`、`Services/TrayIconHost.cs` | 托盘图标用 Avalonia 内置 `TrayIcon`（macOS 上 `TrayIcon.Clicked` 不触发，交互统一走原生菜单）。**全局热键：Avalonia 11.3.9 没有 `GlobalHotKey` 类型** —— macOS 上设备级全局热键仍走 CGEventTap（需辅助功能权限），桌面组件显隐走 Carbon `RegisterEventHotKey`（免权限）。Windows 行为保持不变 |
+| `Services/GlobalHotkeyService.cs`、`Views/TrayMenuWindow.axaml.cs`、`Services/TrayIconHost.cs` | 托盘图标用 Avalonia 内置 `TrayIcon`（macOS 上 `TrayIcon.Clicked` 不触发，交互统一走原生菜单）。**全局热键：Avalonia 11.3.9 没有 `GlobalHotKey` 类型** —— macOS 上设备级全局热键与桌面组件显隐统一走 Carbon `RegisterEventHotKey`（免辅助功能权限，支持同时注册多条，每条绑定独立 comboId）；CGEventTap 只用于「录制组合键」，没辅助功能权限时退化为窗口内录制。Windows 行为保持不变 |
 | `Services/Setup/SetupEntry.cs`、`Services/Setup/SetupRegistry.cs`、`installer/MiHomeHub.Setup/*` | macOS 不使用 Windows 安装器/注册表逻辑，改为 `.app`/`.dmg` 分发；Windows 安装器保持原样 |
 | `ViewModels/MainViewModel.Auth.cs` | 凭据持久化按平台分派（macOS → Keychain） |
 | `Services/StartupRegistration.cs` | macOS → LaunchAgent/SMAppService |
@@ -65,7 +65,7 @@
 
 - 路线：保留 C#/XAML，跨平台编译（Avalonia 11.3.9 macOS 后端 `Avalonia.Native`），不写 Swift 重写版。
 - 桌面组件：保留 `Desktop*.axaml` 原样，靠一层 AppKit shim 把窗口钉到 macOS 桌面层。
-- macOS 原生能力缺口全部用小胶水补：层级/置底/圆角/毛玻璃/鼠标穿透 → NSWindow；凭据 → Keychain；开机自启 → LaunchAgent；托盘图标 → Avalonia `TrayIcon`（macOS 上 `TrayIcon.Clicked` 不触发，交互走原生菜单）；全局热键 → Avalonia 11.3.9 没有 `GlobalHotKey` 类型，设备级快捷键用 CGEventTap（需辅助功能权限）、桌面组件显隐用 Carbon `RegisterEventHotKey`（免权限）。
+- macOS 原生能力缺口全部用小胶水补：层级/置底/圆角/毛玻璃/鼠标穿透 → NSWindow；凭据 → Keychain；开机自启 → LaunchAgent；托盘图标 → Avalonia `TrayIcon`（macOS 上 `TrayIcon.Clicked` 不触发，交互走原生菜单）；全局热键 → Avalonia 11.3.9 没有 `GlobalHotKey` 类型，设备级快捷键与桌面组件显隐都用 Carbon `RegisterEventHotKey`（免辅助功能权限、可同时注册多条）。
 - 桌面组件显隐（Q1 已在实现阶段按用户确认改定）：macOS 放弃桌面双击识别，改为**菜单栏开关 + Carbon `RegisterEventHotKey` 全局快捷键**（默认 `Alt+Cmd+D`，设置页可换），零权限、开机即用、不受自签重编译导致授权失效的影响。Windows 版仍沿用 `DoubleClickDesktopToggles` 与原有热键。
 - 交付形态：同一份代码同时产出 Windows 与 macOS 包，Windows 侧行为不回退。
 - 许可：GPL-3.0-only 继承，macOS 版与公开仓库保持开源。

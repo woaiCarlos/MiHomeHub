@@ -287,6 +287,7 @@ public partial class App : Application
         _trayMenu.ShowMainRequested += () => ShowMainWindow(main);
         _trayMenu.ToggleDesktopWidgetsRequested += Services.DesktopHost.ToggleFromTray;
         _trayMenu.ToggleThemeRequested += () => ToggleTheme(main);
+        _trayMenu.OpenSettingsRequested += () => OpenSettings(main);
         _trayMenu.RestartRequested += () => RestartApplication(main);
         _trayMenu.ExitRequested += main.ExitApplication;
 
@@ -313,6 +314,7 @@ public partial class App : Application
                 _trayIcon.ShowMainRequested += () => ShowMainWindow(main);
                 _trayIcon.ToggleDesktopWidgetsRequested += Services.DesktopHost.ToggleFromTray;
                 _trayIcon.ToggleThemeRequested += () => ToggleTheme(main);
+                _trayIcon.OpenSettingsRequested += () => OpenSettings(main);
                 _trayIcon.RestartRequested += () => RestartApplication(main);
                 _trayIcon.ExitRequested += main.ExitApplication;
             }
@@ -359,6 +361,20 @@ public partial class App : Application
             : cursor;
         var screens = main.Screens;
         _trayMenu.ToggleNearAnchor(screens.ScreenFromPoint(anchor) ?? screens.Primary, anchor);
+    }
+
+    /// <summary>
+    /// 托盘菜单「设置」：把主窗口叫出来并直接进设置页。
+    /// <para>
+    /// 设置页是主界面内容树里的一个对话框（<c>SettingsDialogView</c>，绑定 <c>IsSettingsOpen</c>），
+    /// 窗口收进托盘时整棵内容树会被拆掉，所以要先切标志位再显示：
+    /// 显示时内容树重建，绑定的 <c>IsSettingsOpen</c> 已经是 true，弹窗直接就在。
+    /// </para>
+    /// </summary>
+    private static void OpenSettings(MainWindow main)
+    {
+        if (main.DataContext is MainViewModel vm) vm.OpenSettingsCommand.Execute(null);
+        ShowMainWindow(main);
     }
 
     private static void ShowMainWindow(MainWindow main)

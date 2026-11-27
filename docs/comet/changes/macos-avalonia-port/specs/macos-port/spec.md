@@ -139,7 +139,7 @@ Windows 平台层能力 SHALL 在 macOS 上有等价实现或明确不做：
 
 | Windows 实现 | macOS 等价 |
 | --- | --- |
-| 全局热键（`GlobalHotkeyService`） | Avalonia 11.3.9 无 `GlobalHotKey` 类型：设备级快捷键走 CGEventTap（需辅助功能权限，`Services/MacOS/MacOsHotkeyService.cs`），桌面组件显隐走 Carbon `RegisterEventHotKey`（免权限，`Services/MacOS/MacOsCarbonHotkey.cs`） |
+| 全局热键（`GlobalHotkeyService`） | Avalonia 11.3.9 无 `GlobalHotKey` 类型：设备级快捷键与桌面组件显隐统一走 Carbon `RegisterEventHotKey`（免辅助功能权限、可同时注册多条，`Services/MacOS/MacOsCarbonHotkey.cs` + `Services/MacOS/MacOsHotkeyService.cs`）；CGEventTap 仅用于录制组合键 |
 | 托盘图标与菜单（`TrayIconHost`、`TrayMenuWindow`） | Avalonia 内置 `TrayIcon`（macOS 上 `TrayIcon.Clicked` 不触发，交互统一走托盘原生菜单） |
 | DPAPI 凭据存储（`DpapiStore`） | macOS Keychain |
 | 启动项注册（`StartupRegistration`） | LaunchAgent / `SMAppService` |

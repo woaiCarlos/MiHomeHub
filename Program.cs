@@ -162,6 +162,14 @@ internal sealed class Program
         // 安装界面是独立任务，不抢主程序互斥体（否则托盘实例会把它顶回去）
         if (!isSelfTest && !SetupEntry.Active && !SingleInstance.TryAcquire())
         {
+            // launchd（开机自启）拉起来的副本：安静退出。
+            // 它不是用户点的，不该把已有实例的主窗口顶出来
+            //（launchd 每次 bootstrap 都会拉一个副本，用户看到的就是「刚启动就自己弹窗」）。
+            if (MacOsLaunchAgent.LaunchedByLaunchd)
+            {
+                DesktopLog.Write("single-instance: launchd 副本，安静退出");
+                return;
+            }
             SingleInstance.SignalShowMain();
             return;
         }

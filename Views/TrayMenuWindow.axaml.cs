@@ -45,6 +45,7 @@ public partial class TrayMenuWindow : Window
     public event Action? ShowMainRequested;
     public event Action? ToggleDesktopWidgetsRequested;
     public event Action? ToggleThemeRequested;
+    public event Action? OpenSettingsRequested;
     public event Action? RestartRequested;
     public event Action? ExitRequested;
 
@@ -173,6 +174,12 @@ public partial class TrayMenuWindow : Window
     {
         Dismiss();
         ShowMainRequested?.Invoke();
+    }
+
+    private void OnOpenSettingsClick(object? sender, RoutedEventArgs e)
+    {
+        Dismiss();
+        OpenSettingsRequested?.Invoke();
     }
 
     private void OnToggleDesktopClick(object? sender, RoutedEventArgs e)

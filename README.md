@@ -376,6 +376,13 @@ bash build/macos/package-macos.sh \
 - **监听状态跟着实际走**：绑定保存 / 删除 / 启用停用之后，页面上的状态点会立刻按真实状态刷新
   （`PersistHotkeys` → `SyncHotkeyHookState`），不会再长期停在「未监听」。
   注册失败（组合被别的程序占用、该键没有对应键码、没带修饰键）会在界面上直接给出中文提示。
+- **托盘菜单有「设置」**：macOS 菜单栏图标点开的原生菜单里补了「设置」——点一下就把主界面
+  叫出来并直接打开设置页；Windows 版自绘托盘菜单同步补了同一个入口，两端一致。
+- **开机自启不再拉起第二个实例**：以前每次启动都会把 LaunchAgent 重新 `bootout` + `bootstrap`
+  一遍，而 plist 里 `RunAtLoad=true`，`bootstrap` 会让 launchd 立刻再拉一个进程——那个副本抢不到
+  单实例锁，还会把已有实例的主窗口顶出来。现在 plist 没变化就完全不去动 launchd，路径变了才重写；
+  而且被 launchd 拉起的进程不会再 `bootout` 自己正在跑的那个 job（那等于自杀），发现已有实例在跑时
+  安静退出，不去顶别人的窗口。
 - **匿名统计**：`Services/Telemetry/TelemetryService.cs` 在 macOS 上照常发送，只是「是否在前台」
   的判断从 Win32 前台窗口换成了 `NSWorkspace.frontmostApplication`。
 - **内存整理**：Windows 收缩工作集用 `SetProcessWorkingSetSize`，macOS 换用
@@ -387,8 +394,8 @@ bash build/macos/package-macos.sh \
   macOS 版的发布仓库是 <https://github.com/woaiCarlos/MiHomeHub>（上游仓库还没有 macOS 流水线），
   可用环境变量 `MIHOMEHUB_UPDATE_REPO` 指向别的仓库。
   未公证的包更新后同样要重新放行一次（Gatekeeper 每次都问）。
-  当前 macOS 发布是 tag `v1.0.10-macos.1`（标签指向的提交就是这份二进制的构建来源）：
-  <https://github.com/woaiCarlos/MiHomeHub/releases/tag/v1.0.10-macos.1>
+  当前 macOS 发布是 tag `v1.0.11-macos.1`（标签指向的提交就是这份二进制的构建来源）：
+  <https://github.com/woaiCarlos/MiHomeHub/releases/tag/v1.0.11-macos.1>
   （清单地址 `releases/latest/download/update-macos-<rid>.json`）。
 - **更新说明的来源**：macOS 清单里的 `notes` 取自仓库内的 `build/macos/release-notes-macos.md`
   （根目录 `update.json` 是 Windows 版的清单，不能拿来填 macOS 的说明）。
@@ -425,5 +432,5 @@ macOS 上**触发**设备全局快捷键走 Carbon 的系统全局热键，**不
 macOS 版是同一个 GPL-3.0-only 项目的移植，**继承 GPL-3.0-only**，不附加任何额外限制：
 分发 macOS 版可执行文件时，同样按 GPL-3.0 第 6 节提供对应版本的完整源代码
 （仓库 <https://github.com/woaiCarlos/MiHomeHub>，macOS 移植分支 `comet/macos-avalonia-port`，
-以 Git 标签固定对应版本，如 macOS 发布 `v1.0.10-macos.1`；标签上的源码即该二进制的构建来源），
+以 Git 标签固定对应版本，如 macOS 发布 `v1.0.11-macos.1`；标签上的源码即该二进制的构建来源），
 并随包附带 `LICENSE`、`NOTICE`、`THIRD-PARTY-NOTICES.md`。
