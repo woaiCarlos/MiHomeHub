@@ -123,3 +123,9 @@ MiHomeHub.settings.local.json
 
 # 会话产出目录（本地评估报告等，不入库）
 /output/
+
+# 本地 DSH / Comet 工具链文件，不入库
+.agents/
+.codex/
+.comet/
+.dsh/
