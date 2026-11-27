@@ -408,11 +408,18 @@ bash build/macos/package-macos.sh \
   macOS 版的发布仓库是 <https://github.com/woaiCarlos/MiHomeHub>（上游仓库还没有 macOS 流水线），
   可用环境变量 `MIHOMEHUB_UPDATE_REPO` 指向别的仓库。
   未公证的包更新后同样要重新放行一次（Gatekeeper 每次都问）。
-  当前 macOS 发布是 tag `v1.0.12-macos.1`（标签指向的提交就是这份二进制的构建来源）：
-  <https://github.com/woaiCarlos/MiHomeHub/releases/tag/v1.0.12-macos.1>
+  当前 macOS 发布是 tag `v1.0.13-macos.1`（标签指向的提交就是这份二进制的构建来源）：
+  <https://github.com/woaiCarlos/MiHomeHub/releases/tag/v1.0.13-macos.1>
   （清单地址 `releases/latest/download/update-macos-<rid>.json`）。
 - **更新说明的来源**：macOS 清单里的 `notes` 取自仓库内的 `build/macos/release-notes-macos.md`
   （根目录 `update.json` 是 Windows 版的清单，不能拿来填 macOS 的说明）。
+- **两个更新渠道各管各的**：Windows 客户端只认根目录的 `update.json`（它校验安装包是不是 `.exe`），
+  macOS 客户端只认 `update-macos-<rid>.json`（按架构分开，指向 `.dmg`）。
+  仓库里的更新日志 `changelog/released.md` 两条线都记：Windows 用 `## [1.0.x]`，
+  macOS 用 `## [macOS 1.0.x]`。
+- **打包顺序有硬约束**：`bash build/macos/publish-test-build.sh` 会比对包内 `MiHomeHub.dll`
+  的版本戳（`<版本>+<提交 SHA>`）和当前 HEAD，对不上直接失败 —— 所以**先 commit，再打包**。
+  这条断言是为了避免发出「溯源到上一次提交」的包（1.0.12 就翻过一次车）。
 - **打包脚本**：同一个工作树里先跑过 `dotnet build -r <rid>` 再跑打包脚本也不会互相干扰——
   脚本把 publish 的中间目录放在 `publish/obj-macos-<rid>/`（并从 `Compile` 里排除），
   避开 MSBuild 增量缓存导致 deps.json 不再生成、publish 报 MSB3030 的坑。
@@ -446,5 +453,5 @@ macOS 上**触发**设备全局快捷键走 Carbon 的系统全局热键，**不
 macOS 版是同一个 GPL-3.0-only 项目的移植，**继承 GPL-3.0-only**，不附加任何额外限制：
 分发 macOS 版可执行文件时，同样按 GPL-3.0 第 6 节提供对应版本的完整源代码
 （仓库 <https://github.com/woaiCarlos/MiHomeHub>，macOS 移植分支 `comet/macos-avalonia-port`，
-以 Git 标签固定对应版本，如 macOS 发布 `v1.0.12-macos.1`；标签上的源码即该二进制的构建来源），
+以 Git 标签固定对应版本，如 macOS 发布 `v1.0.13-macos.1`；标签上的源码即该二进制的构建来源），
 并随包附带 `LICENSE`、`NOTICE`、`THIRD-PARTY-NOTICES.md`。
